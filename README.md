@@ -2,7 +2,7 @@
 
 A mobile-first progressive web app for housemates to record shared expenses, see who owes whom and close out a settlement period.
 
-**Status:** Deployed PWA · in development · **Stack:** Next.js · TypeScript · Supabase Auth and PostgreSQL
+**Status:** Live PWA · in active use · **Stack:** Next.js · TypeScript · Supabase Auth and PostgreSQL
 
 [Open Ev Hesap](https://ev-harcama-takip.vercel.app/) · [Quality workflow](./.github/workflows/quality.yml)
 
