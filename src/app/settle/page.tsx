@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, CheckCircle2, Home, LockKeyhole, Settings } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { calculateBalances, formatCurrency, simplifyDebts } from "@/lib/calculations";
-import { closeRemoteSettlement, loadRemoteHouseholdSession, loadRemoteOpenHousehold, loadRemoteSettlementRuns } from "@/lib/data-service";
+import { calculateBalances, formatCurrency, simplifyDebts } from "@/features/household/calculations";
+import { closeRemoteSettlement, loadRemoteHouseholdSession, loadRemoteOpenHousehold, loadRemoteSettlementRuns } from "@/features/household/data-service";
 import {
   readLocalExpenses,
   readLocalDebtPayments,
@@ -16,9 +16,9 @@ import {
   saveLocalDebtPayments,
   saveLocalSettlementRuns,
   type LocalSession,
-} from "@/lib/local-store";
+} from "@/features/household/local-store";
 import { isSupabaseConfigured } from "@/lib/supabase/client";
-import type { DebtPayment, Expense, Member, SettlementRun } from "@/lib/types";
+import type { DebtPayment, Expense, Member, SettlementRun } from "@/features/household/types";
 import "./settle.css";
 
 type SettlementData = {

@@ -13,14 +13,14 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import GoogleMark from "@/components/google-mark";
-import ActivityFeed from "@/components/activity-feed";
-import MemberBalances from "@/components/member-balances";
-import { beginGoogleSignIn } from "@/lib/auth";
-import { calculateBalances, formatCurrency, parseAmountToCents, splitAmount } from "@/lib/calculations";
-import { allocateExpenseShares } from "@/lib/expense-shares";
-import { localDateInputValue } from "@/lib/local-date";
-import { createRemoteDebtPayment, createRemoteExpense, deleteRemoteExpense, loadRemoteActivityHistory, loadRemoteHouseholdSession, loadRemoteOpenHousehold, updateRemoteExpense } from "@/lib/data-service";
+import GoogleMark from "@/features/auth/google-mark";
+import ActivityFeed from "./activity-feed";
+import MemberBalances from "./member-balances";
+import { beginGoogleSignIn } from "@/features/auth/client";
+import { calculateBalances, formatCurrency, parseAmountToCents, splitAmount } from "@/features/household/calculations";
+import { allocateExpenseShares } from "@/features/household/expense-shares";
+import { localDateInputValue } from "@/features/household/local-date";
+import { createRemoteDebtPayment, createRemoteExpense, deleteRemoteExpense, loadRemoteActivityHistory, loadRemoteHouseholdSession, loadRemoteOpenHousehold, updateRemoteExpense } from "@/features/household/data-service";
 import {
   readLocalExpenses,
   readLocalDebtPayments,
@@ -31,9 +31,9 @@ import {
   saveLocalExpenses,
   saveLocalDebtPayments,
   type LocalSession,
-} from "@/lib/local-store";
+} from "@/features/household/local-store";
 import { isSupabaseConfigured } from "@/lib/supabase/client";
-import type { DebtPayment, Expense, ExpenseShare, Member, SettlementRun } from "@/lib/types";
+import type { DebtPayment, Expense, ExpenseShare, Member, SettlementRun } from "@/features/household/types";
 import "./dashboard.css";
 
 type DashboardData = {

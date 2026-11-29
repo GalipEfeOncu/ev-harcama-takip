@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient, hasSupabaseConfiguration } from "@/lib/supabase/server";
-import { safeNextUrl } from "@/lib/safe-next-url";
+import { safeNextUrl } from "@/features/auth/safe-next-url";
 
 export async function GET(request: Request) {
   const requestUrl = new URL(request.url);

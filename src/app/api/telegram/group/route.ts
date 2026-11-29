@@ -1,5 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
-import { confirmationCode, problem, secretMatches, telegram, telegramDb, telegramReady, telegramUsername, uuidPattern } from "@/lib/telegram";
+import { confirmationCode, problem, secretMatches, telegram, telegramDb, telegramReady, telegramUsername, uuidPattern } from "@/features/telegram/server";
 
 export async function POST(request: Request) {
   if (request.headers.get("origin") !== new URL(request.url).origin) return problem("İstek doğrulanamadı.", 403);

@@ -3,11 +3,11 @@ import type { Viewport } from "next";
 import { Analytics } from "@vercel/analytics/next";
 import "@fontsource-variable/mada";
 import "./globals.css";
-import "./appearance.css";
-import PwaRegistration from "./pwa-registration";
-import FocusMode from "@/components/focus-mode";
-import { PreferencesProvider } from "@/components/preferences-provider";
-import { getPreferencesBootstrapScript } from "@/lib/preferences";
+import "@/features/appearance/appearance.css";
+import PwaRegistration from "./_components/pwa-registration";
+import FocusMode from "./_components/focus-mode";
+import { PreferencesProvider } from "@/features/appearance/preferences-provider";
+import { getPreferencesBootstrapScript } from "@/features/appearance/preferences";
 
 export const metadata: Metadata = {
   title: "Ev Hesap — Ortak ev harcamaları",

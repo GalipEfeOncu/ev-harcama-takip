@@ -12,14 +12,14 @@ import {
   Users,
 } from "lucide-react";
 import Link from "next/link";
-import ThemeControl from "@/components/theme-control";
+import SettingsLink from "@/features/appearance/settings-link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
-import { beginGoogleSignIn, getAccountSnapshot } from "@/lib/auth";
-import GoogleMark from "@/components/google-mark";
-import { createRemoteHousehold, joinRemoteHousehold } from "@/lib/data-service";
+import { beginGoogleSignIn, getAccountSnapshot } from "@/features/auth/client";
+import GoogleMark from "@/features/auth/google-mark";
+import { createRemoteHousehold, joinRemoteHousehold } from "@/features/household/data-service";
 import { isSupabaseConfigured } from "@/lib/supabase/client";
-import { saveLocalSession, type LocalSession } from "@/lib/local-store";
+import { saveLocalSession, type LocalSession } from "@/features/household/local-store";
 
 type Mode = "create" | "join";
 type AuthState = "checking" | "unavailable" | "signed-out" | "anonymous" | "unlinked" | "account";
@@ -134,7 +134,7 @@ export default function StartPage() {
           <span>Ev Hesap</span>
         </Link>
         <div className="header-tools">
-          <ThemeControl />
+          <SettingsLink />
           <Link className="header-back" href="/"><ArrowLeft aria-hidden="true" size={16} /> Ana sayfa</Link>
         </div>
       </header>

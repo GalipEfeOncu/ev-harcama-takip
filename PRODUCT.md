@@ -43,7 +43,7 @@ A lightweight shared-expense tool focused on housemates. It calculates balances 
 
 ## Evidence on Hand
 
-- Product and calculation details: `ev-harcama-app-plan.md`.
+- [Product and calculation details](./docs/planning/product-plan.md).
 - Current behavior and setup: `README.md` and the existing app routes.
 - Landing-page sample household and expense figures are illustrative UI content, not verified customer evidence. Do not turn them into testimonials or performance claims.
 

@@ -4,15 +4,15 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { ArrowLeft, ArrowRight, Bell, Check, ChevronRight, Copy, History, Home, LayoutList, LogOut, Monitor, Palette, RefreshCw, RotateCcw, Search, SlidersHorizontal, Star, UserRound, Users, X } from "lucide-react";
-import { THEMES, getTheme, FONT_OPTIONS, FONT_SIZES, DENSITIES } from "@/lib/appearance-catalog";
-import { usePreferences } from "@/components/preferences-provider";
-import { beginGoogleSignIn, getAccountSnapshot, type AccountSnapshot } from "@/lib/auth";
-import { loadRemoteMembers, loadRemoteHouseholdSession, rotateRemoteHouseholdJoinCode } from "@/lib/data-service";
-import { readLocalSession, readLocalMembers, saveLocalSession, SESSION_KEY, type LocalSession } from "@/lib/local-store";
+import { THEMES, getTheme, FONT_OPTIONS, FONT_SIZES, DENSITIES } from "@/features/appearance/appearance-catalog";
+import { usePreferences } from "@/features/appearance/preferences-provider";
+import { beginGoogleSignIn, getAccountSnapshot, type AccountSnapshot } from "@/features/auth/client";
+import { loadRemoteMembers, loadRemoteHouseholdSession, rotateRemoteHouseholdJoinCode } from "@/features/household/data-service";
+import { readLocalSession, readLocalMembers, saveLocalSession, SESSION_KEY, type LocalSession } from "@/features/household/local-store";
 import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
-import type { Member } from "@/lib/types";
-import { HouseholdHistory } from "@/components/household-history";
-import { TelegramSettings } from "@/components/telegram-settings";
+import type { Member } from "@/features/household/types";
+import { HouseholdHistory } from "./household-history";
+import { TelegramSettings } from "./telegram-settings";
 import "./settings.css";
 
 const SECTIONS = [

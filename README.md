@@ -25,9 +25,12 @@ Enable Google in Supabase Auth and configure its Google OAuth client using the c
 
 ## Project structure
 
-- [`src/app/`](./src/app/) contains the dashboard, settlement, settings and admin pages.
-- [`src/lib/`](./src/lib/) contains calculations, authentication utilities and Telegram integration.
-- [`supabase/migrations/`](./supabase/migrations/) contains the database schema, preferences and access policies.
+- [`src/app/`](./src/app/) contains pages, API routes and page-specific components.
+- [`src/features/`](./src/features/) groups household and expense logic, authentication, appearance, admin and Telegram. Unit tests live beside their modules.
+- [`src/lib/supabase/`](./src/lib/supabase/) contains the browser, server and admin clients.
+- [`public/`](./public/) contains PWA icons, the service worker and the offline page.
+- [`supabase/`](./supabase/) contains database migrations and SQL tests. [`scripts/`](./scripts/) contains operational scripts.
+- [`docs/`](./docs/) contains setup guides, plans, design documentation, reports and portfolio assets.
 
 ## Validation
 
@@ -49,4 +52,5 @@ Shared household data relies on Supabase Auth and row-level security. Offline sh
 - [Testing](./docs/testing.md)
 - [Telegram setup](./docs/telegram.md)
 - [Admin access](./docs/admin-panel.md)
-- [Feature roadmap](./FEATURE_ROADMAP.md)
+- [Feature roadmap](./docs/planning/feature-roadmap.md)
+- [Product and technical plan](./docs/planning/product-plan.md)

@@ -10,8 +10,8 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import ThemeControl from "@/components/theme-control";
-import RestoreAccount from "@/components/restore-account";
+import SettingsLink from "@/features/appearance/settings-link";
+import RestoreAccount from "@/features/auth/restore-account";
 import { createClient as createServerClient, hasSupabaseConfiguration } from "@/lib/supabase/server";
 
 const sampleMembers = [
@@ -73,7 +73,7 @@ export default async function HomePage() {
           <a href="#hesaplama">Hesaplama</a>
         </nav>
         <div className="header-tools">
-          <ThemeControl />
+          <SettingsLink />
           <Link aria-label="Ev oluştur" className="header-action" href="/start?mode=create">
             Ev oluştur <HousePlus aria-hidden="true" size={16} />
           </Link>

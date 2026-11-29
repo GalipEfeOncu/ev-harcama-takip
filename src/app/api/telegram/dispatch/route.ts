@@ -1,5 +1,5 @@
-import { secretMatches, telegram, telegramDb, TelegramError } from "@/lib/telegram";
-import { expenseMessage, retryDelay, type ExpenseDetails } from "@/lib/telegram-delivery";
+import { secretMatches, telegram, telegramDb, TelegramError } from "@/features/telegram/server";
+import { expenseMessage, retryDelay, type ExpenseDetails } from "@/features/telegram/delivery";
 
 export const maxDuration = 60;
 

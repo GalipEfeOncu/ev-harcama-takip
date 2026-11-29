@@ -1,4 +1,4 @@
-import { confirmationCode, secretMatches, telegram, telegramDb, TelegramError, telegramUsername, uuidPattern } from "@/lib/telegram";
+import { confirmationCode, secretMatches, telegram, telegramDb, TelegramError, telegramUsername, uuidPattern } from "@/features/telegram/server";
 
 type ChatMember = { status: string; can_invite_users?: boolean };
 

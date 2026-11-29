@@ -1,7 +1,8 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { createAdminClient, requireAdmin } from "@/lib/admin";
+import { requireAdmin } from "@/features/admin/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 
 export type AdminActionResult = { ok: boolean; message: string };
 

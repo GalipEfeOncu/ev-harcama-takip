@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { getAdminDashboardData, requireAdmin, type AdminDashboardData } from "@/lib/admin";
+import { getAdminDashboardData, requireAdmin, type AdminDashboardData } from "@/features/admin/server";
 import AdminPanel from "./panel";
 import "./admin.css";
 

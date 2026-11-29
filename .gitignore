@@ -6,6 +6,7 @@ node_modules/
 # Next.js
 .next/
 out/
+/next-env.d.ts
 
 # Production
 dist/
@@ -23,6 +24,10 @@ build/
 coverage/
 playwright-report/
 test-results/
+
+# Generated design review output and local session state
+/.impeccable/review/diff/
+/.impeccable/questions/*.state.json
 
 # Logs
 *.log

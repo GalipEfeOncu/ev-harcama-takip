@@ -117,11 +117,11 @@ The incumbent neutral surfaces and coral default action remain the starting poin
 - Rounded controls and working surfaces with spacing rather than pervasive outlines.
 - Curated appearance choices that preserve ledger clarity.
 
-The rebuild rationale remains in [UI_UX_REBUILD_SPEC.md](./UI_UX_REBUILD_SPEC.md). This document merges the approved appearance system into the incumbent direction. Runtime values are implemented in `src/lib/appearance-catalog.ts`, `src/app/appearance.css`, and `src/app/globals.css`; `.impeccable/design.json` records extension metadata and component examples. The settings surface contract remains in `.impeccable/surfaces/src-app-settings-page-tsx.md`.
+The rebuild rationale remains in [the UI/UX rebuild specification](./docs/design/ui-ux-rebuild-spec.md). This document merges the approved appearance system into the incumbent direction. Runtime values are implemented in `src/features/appearance/appearance-catalog.ts`, `src/features/appearance/appearance.css`, and `src/app/globals.css`; `.impeccable/design.json` records extension metadata and component examples. The settings surface contract remains in `.impeccable/surfaces/src-app-settings-page-tsx.md`.
 
 ## Colors
 
-The frontmatter records the current Ev Hesap default light and dark palettes. `THEMES` in `src/lib/appearance-catalog.ts` is normative for all 24 complete semantic presets: 12 light and 12 dark. Each preset supplies page, surface, ledger, text, accent, positive, negative, warning, borders, focus, scrim, and shadow tokens together. Do not transplant an accent onto an unrelated surface palette.
+The frontmatter records the current Ev Hesap default light and dark palettes. `THEMES` in `src/features/appearance/appearance-catalog.ts` is normative for all 24 complete semantic presets: 12 light and 12 dark. Each preset supplies page, surface, ledger, text, accent, positive, negative, warning, borders, focus, scrim, and shadow tokens together. Do not transplant an accent onto an unrelated surface palette.
 
 ### Primary
 
@@ -141,7 +141,7 @@ Positive remains green and negative remains red, distinct from the primary actio
 
 **Default display and body font:** Mada Variable, with Mada and sans-serif fallbacks. `src/app/layout.tsx` imports `@fontsource-variable/mada`, serving the variable font locally with Turkish latin-ext support; the app does not depend on a build-time Google Fonts request.
 
-Five independent font stacks are exposed by `FONT_OPTIONS` in `src/lib/appearance-catalog.ts`:
+Five independent font stacks are exposed by `FONT_OPTIONS` in `src/features/appearance/appearance-catalog.ts`:
 
 | Choice | Stack |
 | --- | --- |
@@ -163,7 +163,7 @@ The frontmatter captures default display, settings title, body, label, and dashb
 
 Use a centered work area with a maximum width of 1240px. On desktop the dashboard has account summary, members, and secondary actions on the left and activity on the right. On mobile, household identity precedes the open account, vertically stacked member balances, one filtered activity feed, and reachable primary actions. Bottom actions open the expense and direct-payment forms from the same place; settlement remains a review route.
 
-Density is independent of font, font size, theme, and reduced motion. `src/app/appearance.css` defines the actual affected panels, rows, and forms:
+Density is independent of font, font size, theme, and reduced motion. `src/features/appearance/appearance.css` defines the actual affected panels, rows, and forms:
 
 | Density | Gap | Panel padding | Row padding | Row minimum |
 | --- | --- | --- | --- | --- |
@@ -207,7 +207,7 @@ Theme, font stack, reading size, density, reduced motion, and favorites belong t
 
 Reduced motion is an independent switch. When enabled it removes smooth scrolling and reduces transitions and animations to .01ms. Existing OS `prefers-reduced-motion` rules also remain in effect; keep that support when extending components. Normal control color transitions are 150ms ease; the settings preview uses 180ms ease-out only when motion is permitted.
 
-Implementation references: `src/lib/preferences.ts`, `src/components/preferences-provider.tsx`, `src/app/layout.tsx`, `src/app/settings/page.tsx`, `src/app/settings/settings.css`, `src/app/dashboard/dashboard.css`, `src/components/activity-feed.tsx`, `src/components/member-balances.tsx`, and `src/app/settle/settle.css`.
+Implementation references: `src/features/appearance/preferences.ts`, `src/features/appearance/preferences-provider.tsx`, `src/app/layout.tsx`, `src/app/settings/page.tsx`, `src/app/settings/settings.css`, `src/app/dashboard/dashboard.css`, `src/app/dashboard/activity-feed.tsx`, `src/app/dashboard/member-balances.tsx`, and `src/app/settle/settle.css`.
 
 ## Do's and Don'ts
 

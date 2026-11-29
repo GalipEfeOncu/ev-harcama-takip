@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { deleteHousehold, deleteUser, updateHouseholdName, type AdminActionResult } from "./actions";
-import type { AdminAccount, AdminDashboardData, AdminHousehold } from "@/lib/admin";
+import type { AdminAccount, AdminDashboardData, AdminHousehold } from "@/features/admin/server";
 
 type AdminPanelProps = {
   data: AdminDashboardData | null;
