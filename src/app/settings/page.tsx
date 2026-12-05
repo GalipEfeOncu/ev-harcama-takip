@@ -1,16 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { ArrowLeft, ArrowRight, Bell, Check, ChevronRight, Copy, History, Home, LayoutList, LogOut, Monitor, Palette, RefreshCw, RotateCcw, Search, SlidersHorizontal, Star, UserRound, Users, X } from "lucide-react";
 import { THEMES, getTheme, FONT_OPTIONS, FONT_SIZES, DENSITIES } from "@/features/appearance/appearance-catalog";
 import { usePreferences } from "@/features/appearance/preferences-provider";
-import { beginGoogleSignIn, getAccountSnapshot, type AccountSnapshot } from "@/features/auth/client";
-import { loadRemoteMembers, loadRemoteHouseholdSession, rotateRemoteHouseholdJoinCode } from "@/features/household/data-service";
-import { readLocalSession, readLocalMembers, saveLocalSession, SESSION_KEY, type LocalSession } from "@/features/household/local-store";
-import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
-import type { Member } from "@/features/household/types";
+import { beginGoogleSignIn } from "@/features/auth/client";
+import { HouseholdMembershipNotFoundError, rotateRemoteHouseholdJoinCode } from "@/features/household/data-service";
+import { SESSION_KEY } from "@/features/household/local-store";
+import { useHouseholdData } from "@/features/household/use-household-data";
+import { createClient } from "@/lib/supabase/client";
 import { HouseholdHistory } from "./household-history";
 import { TelegramSettings } from "./telegram-settings";
 import "./settings.css";
@@ -45,19 +45,31 @@ function getSystemDark() {
 }
 
 export default function SettingsPage() {
-  const router = useRouter();
+  return <Suspense fallback={<main className="settings-page"><p className="settings-loading" role="status">Ayarlar yükleniyor…</p></main>}><SettingsRoute /></Suspense>;
+}
+
+function SettingsRoute() {
+  const searchParams = useSearchParams();
+  const rawSection = searchParams.get("section");
+  const section = isSection(rawSection) ? rawSection : null;
+  const requestedId = searchParams.get("household");
+  const household = useHouseholdData(requestedId, {
+    membership: section === "household" || section === "history" || section === "telegram" || section === "account",
+    members: section === "household",
+  });
+  return <Settings key={JSON.stringify([household.scope, requestedId])} section={section} requestedId={requestedId} household={household} />;
+}
+
+function Settings({ section, requestedId, household }: {
+  section: SectionId | null;
+  requestedId: string | null;
+  household: ReturnType<typeof useHouseholdData>;
+}) {
   const { preferences, scope, setScope, updatePreferences, resetPreferences, undo, canUndo, status, error, retry, userId } = usePreferences();
-  const [section, setSection] = useState<SectionId | null>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<ThemeFilter>("all");
   const [notice, setNotice] = useState("");
-  const [session, setSession] = useState<LocalSession | null>(null);
-  const [members, setMembers] = useState<Member[]>([]);
-  const [homeStatus, setHomeStatus] = useState<"loading" | "ready" | "empty" | "error">("loading");
-  const [homeError, setHomeError] = useState("");
-  const [account, setAccount] = useState<AccountSnapshot | null>(null);
-  const [accountStatus, setAccountStatus] = useState<"loading" | "ready" | "error">("loading");
-  const [accountError, setAccountError] = useState("");
+  const [accountActionError, setAccountError] = useState("");
   const [accountBusy, setAccountBusy] = useState(false);
   const [rotating, setRotating] = useState(false);
   const [codeNotice, setCodeNotice] = useState("");
@@ -65,84 +77,26 @@ export default function SettingsPage() {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const activeSection = section ?? "appearance";
   const currentSection = SECTIONS.find((item) => item.id === activeSection);
-  const remote = isSupabaseConfigured();
+  const { remote, session } = household;
+  const members = household.members ?? [];
+  const account = remote ? household.account : null;
+  const accountStatus = household.accountLoading ? "loading" : household.accountError ? "error" : "ready";
+  const accountError = accountActionError || (household.accountError ? failureMessage(household.accountError, "Hesap bilgilerin alınamadı.") : "");
+  const homeFailure = household.membershipError ?? (section === "household" ? household.membersError : undefined);
+  const homeStatus = household.membershipLoading || (section === "household" && household.membersLoading)
+    ? "loading"
+    : homeFailure && !(homeFailure instanceof HouseholdMembershipNotFoundError) ? "error" : session ? "ready" : "empty";
+  const homeError = failureMessage(homeFailure, "Ev bilgileri yüklenemedi.");
   const systemDark = useSyncExternalStore(subscribeSystemTheme, getSystemDark, () => false);
   const selectedTheme = getTheme(preferences.themeId, systemDark);
-  const dashboardHref = session ? `/dashboard?household=${encodeURIComponent(session.householdId)}` : "/dashboard";
-
-  const loadAccountAndHome = useCallback(async () => {
-    setHomeStatus("loading");
-    setSession(null);
-    setHomeError("");
-    setAccountStatus("loading");
-    setAccountError("");
-    try {
-      const stored = readLocalSession();
-      if (!remote) {
-        setSession(stored);
-        setMembers(stored ? readLocalMembers(stored) : []);
-        setHomeStatus(stored ? "ready" : "empty");
-        setAccount(null);
-        setAccountStatus("ready");
-        return;
-      }
-      let currentAccount: AccountSnapshot | null;
-      try {
-        currentAccount = await getAccountSnapshot();
-        setAccount(currentAccount);
-        setAccountStatus("ready");
-      } catch (accountFailure) {
-        setAccountStatus("error");
-        setAccountError(failureMessage(accountFailure, "Hesap bilgilerin alınamadı."));
-        setHomeStatus("error");
-        setHomeError("Ev bilgilerini almak için önce hesabına erişmemiz gerekiyor.");
-        return;
-      }
-      if (!currentAccount) {
-        setSession(null);
-        setMembers([]);
-        setHomeStatus("empty");
-        return;
-      }
-      const requested = new URLSearchParams(window.location.search).get("household");
-      const resolved = await loadRemoteHouseholdSession(requested || stored?.householdId, stored);
-      saveLocalSession(resolved.session);
-      setSession(resolved.session);
-      setMembers(await loadRemoteMembers(resolved.session));
-      setHomeStatus("ready");
-    } catch (homeFailure) {
-      if (homeFailure instanceof Error && homeFailure.message === "Bu hesapla açılmış bir ev üyeliği bulunamadı.") {
-        setSession(null);
-        setMembers([]);
-        setHomeStatus("empty");
-        return;
-      }
-      setHomeStatus("error");
-      setHomeError(failureMessage(homeFailure, "Ev bilgileri yüklenemedi."));
-    }
-  }, [remote]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const readSection = () => {
-      const value = new URLSearchParams(window.location.search).get("section");
-      setSection(isSection(value) ? value : null);
-    };
-    queueMicrotask(() => {
-      if (cancelled) return;
-      readSection();
-      void loadAccountAndHome();
-    });
-    window.addEventListener("popstate", readSection);
-    return () => { cancelled = true; window.removeEventListener("popstate", readSection); };
-  }, [loadAccountAndHome]);
+  const householdId = session?.householdId ?? requestedId;
+  const dashboardHref = householdId ? `/dashboard?household=${encodeURIComponent(householdId)}` : "/dashboard";
 
   function navigateSection(next: SectionId | null) {
     const url = new URL(window.location.href);
     if (next) url.searchParams.set("section", next);
     else url.searchParams.delete("section");
     window.history.pushState(null, "", url);
-    setSection(next);
     setNotice("");
     if (window.matchMedia("(max-width: 760px)").matches) {
       window.scrollTo({ top: 0, behavior: "instant" });
@@ -172,9 +126,7 @@ export default function SettingsPage() {
     setCodeNotice("");
     try {
       const joinCode = await rotateRemoteHouseholdJoinCode(session);
-      const next = { ...session, joinCode };
-      saveLocalSession(next);
-      setSession(next);
+      household.updateSession({ ...session, joinCode });
       setCodeNotice("Yeni davet kodun hazır. Bundan sonra bu kodu paylaş.");
     } catch (rotateFailure) {
       setCodeNotice(failureMessage(rotateFailure, "Davet kodu oluşturulamadı. Tekrar dene."));
@@ -189,7 +141,7 @@ export default function SettingsPage() {
     try {
       const next = new URL("/settings", window.location.origin);
       next.searchParams.set("section", activeSection === "telegram" ? "telegram" : "account");
-      if (session) next.searchParams.set("household", session.householdId);
+      if (householdId) next.searchParams.set("household", householdId);
       await beginGoogleSignIn(`${next.pathname}${next.search}`, account?.isAnonymous === true);
     } catch (signInFailure) {
       setAccountError(failureMessage(signInFailure, "Google ile bağlantı kurulamadı. Tekrar dene."));
@@ -206,7 +158,7 @@ export default function SettingsPage() {
         if (result.error) throw result.error;
       }
       window.localStorage.removeItem(SESSION_KEY);
-      router.replace("/");
+      window.location.replace("/");
     } catch (signOutFailure) {
       setAccountError(failureMessage(signOutFailure, "Oturum kapatılamadı. Tekrar dene."));
       setAccountBusy(false);
@@ -314,7 +266,7 @@ export default function SettingsPage() {
           {activeSection === "household" && <>
             <button className="settings-text-button" type="button" onClick={() => navigateSection("telegram")}><Bell size={16} aria-hidden="true" />Telegram bildirimlerini aç</button>
             {homeStatus === "loading" && <div className="settings-loading" role="status">Ev bilgileri yükleniyor…</div>}
-            {homeStatus === "error" && <div className="settings-error" role="alert"><div><strong>Ev bilgileri yüklenemedi.</strong><p>{homeError}</p></div><button type="button" className="settings-button" onClick={() => void loadAccountAndHome()}><RefreshCw size={16} aria-hidden="true" />Tekrar dene</button></div>}
+            {homeStatus === "error" && <div className="settings-error" role="alert"><div><strong>Ev bilgileri yüklenemedi.</strong><p>{homeError}</p></div><button type="button" className="settings-button" onClick={household.retry}><RefreshCw size={16} aria-hidden="true" />Tekrar dene</button></div>}
             {homeStatus === "empty" && <div className="settings-empty"><Home size={28} aria-hidden="true" /><h3>Henüz açık bir ev hesabın yok.</h3><p>Evini oluşturduğunda veya bir eve katıldığında üyeleri ve davet kodunu burada görebilirsin.</p><Link className="settings-button settings-button--primary" href="/start">Ev hesabına git<ArrowRight size={17} aria-hidden="true" /></Link></div>}
             {homeStatus === "ready" && session && <>
               <section className="settings-block settings-block--first"><div className="settings-home-heading"><span className="settings-home-icon"><Home size={24} aria-hidden="true" /></span><div><h3>{session.householdName}</h3><p>{members.filter((member) => member.active).length} aktif üye{!remote ? " · Bu cihazdaki örnek oturum" : ""}</p></div></div><ul className="settings-member-list">{members.filter((member) => member.active).map((member) => <li key={member.id}><span className="settings-member-avatar" aria-hidden="true">{member.name.charAt(0).toLocaleUpperCase("tr")}</span><div><strong>{member.name}{member.id === session.memberId && <span className="settings-you">Sen</span>}</strong><span>{member.role === "owner" ? "Ev sahibi" : "Ev üyesi"}</span></div></li>)}</ul>{!members.some((member) => member.active) && <p className="settings-muted">Bu evde gösterilecek aktif üye bulunamadı.</p>}</section>
@@ -329,7 +281,7 @@ export default function SettingsPage() {
 
           {activeSection === "history" && <>
             {homeStatus === "loading" && <p className="settings-loading" role="status">Ev üyeliğin kontrol ediliyor…</p>}
-            {homeStatus === "error" && <div className="settings-error" role="alert"><p>{homeError}</p><button type="button" className="settings-button" onClick={() => void loadAccountAndHome()}>Tekrar dene</button></div>}
+            {homeStatus === "error" && <div className="settings-error" role="alert"><p>{homeError}</p><button type="button" className="settings-button" onClick={household.retry}>Tekrar dene</button></div>}
             {!remote && homeStatus !== "loading" && <div className="settings-empty"><h3>İşlem geçmişi ortak ev hesaplarında kullanılabilir.</h3></div>}
             {remote && homeStatus === "empty" && <div className="settings-empty"><h3>Henüz açık bir ev hesabın yok.</h3><Link className="settings-button" href="/start">Ev hesabına git</Link></div>}
             {remote && homeStatus === "ready" && session && <HouseholdHistory key={session.householdId + session.memberId} householdId={session.householdId} householdName={session.householdName} />}
@@ -339,14 +291,14 @@ export default function SettingsPage() {
             {!remote ? <p>Telegram bildirimleri çevrimiçi ev hesaplarında kullanılabilir.</p>
               : session && account?.hasGoogleIdentity ? <TelegramSettings key={session.householdId + session.memberId} household={session.householdId} owner={session.role === "owner"} />
               : homeStatus === "loading" ? <p role="status">Ev üyeliğin kontrol ediliyor…</p>
-              : homeStatus === "error" ? <div className="settings-error" role="alert"><p>{homeError}</p><button className="settings-button" onClick={() => void loadAccountAndHome()}>Tekrar dene</button></div>
+              : homeStatus === "error" ? <div className="settings-error" role="alert"><p>{homeError}</p><button className="settings-button" onClick={household.retry}>Tekrar dene</button></div>
               : !account?.hasGoogleIdentity ? <section className="settings-block"><p>Ev grubuna erişmek için Google hesabınla giriş yap.</p><button className="settings-button settings-button--primary" disabled={accountBusy} onClick={() => void googleSignIn()}>{accountBusy ? "Google’a yönlendiriliyor…" : "Google hesabıyla devam et"}</button>{accountError && <p role="alert">{accountError}</p>}</section>
               : <section className="settings-block"><p>Telegram grubunu kullanabilmek için önce bir ev oluştur veya mevcut evine katıl.</p><Link className="settings-button" href="/start">Ev hesabına git</Link></section>}
           </>}
 
           {activeSection === "account" && <>
             {accountStatus === "loading" ? <div className="settings-loading" role="status">Hesap bilgilerin yükleniyor…</div> : <>
-              {accountStatus === "error" && <div className="settings-error" role="alert"><div><strong>Hesabına erişemedik.</strong><p>{accountError}</p></div><button className="settings-button" type="button" onClick={() => void loadAccountAndHome()}>Tekrar dene</button></div>}
+              {accountStatus === "error" && <div className="settings-error" role="alert"><div><strong>Hesabına erişemedik.</strong><p>{accountError}</p></div><button className="settings-button" type="button" onClick={household.retry}>Tekrar dene</button></div>}
               {accountStatus === "ready" && <section className="settings-block settings-block--first"><div className="settings-account-identity"><span className="settings-account-avatar"><UserRound size={26} aria-hidden="true" /></span><div><h3>{account?.displayName || session?.memberName || "Hesabın"}</h3><p>{account?.email || (account?.isAnonymous ? "Google hesabı henüz bağlı değil" : !remote ? "Bu cihazdaki yerel oturum" : "Oturum açık değil")}</p></div></div><div className="settings-account-detail"><span>Hesap türü</span><strong>{account?.hasGoogleIdentity ? "Google hesabı" : account?.isAnonymous ? "Misafir oturumu" : !remote ? "Yerel prototip" : "Giriş yapılmadı"}</strong></div>{session && <div className="settings-account-detail"><span>Ev hesabı</span><strong>{session.householdName}</strong></div>}</section>}
               {remote && accountStatus === "ready" && !account?.hasGoogleIdentity && <section className="settings-block"><h3>{account?.isAnonymous ? "Google hesabını bağla" : "Google ile giriş yap"}</h3><p className="settings-muted">{account?.isAnonymous ? "Mevcut ev üyeliğin korunur. Ortak hesaptaki işlemler ve cihazlar arası eşitleme için Google hesabını bağla." : "Ev hesabına eriş ve görünüm tercihlerini cihazların arasında eşitle."}</p><button className="settings-button settings-button--primary" disabled={accountBusy} type="button" onClick={() => void googleSignIn()}><UserRound size={17} aria-hidden="true" />{accountBusy ? "Google'a yönlendiriliyor…" : account?.isAnonymous ? "Google hesabını bağla" : "Google ile giriş yap"}</button></section>}
               {(account || session) && <section className="settings-block"><h3>Oturum</h3><p className="settings-muted">Bu tarayıcıdaki oturumunu kapatır. Ortak ev hesabındaki kayıtlar silinmez.</p><button className="settings-button settings-button--danger" disabled={accountBusy} type="button" onClick={() => void signOut()}><LogOut size={17} aria-hidden="true" />{accountBusy ? "İşlem sürüyor…" : "Oturumu kapat"}</button></section>}

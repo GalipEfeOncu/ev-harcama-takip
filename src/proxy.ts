@@ -24,10 +24,19 @@ export async function proxy(request: NextRequest) {
     },
   });
 
-  await supabase.auth.getUser();
+  const { data } = await supabase.auth.getClaims();
+  if (request.nextUrl.pathname === "/" && data?.claims.sub) {
+    const destination = new URL("/dashboard?entry=home", request.url);
+    const redirect = NextResponse.redirect(destination);
+    response.cookies.getAll().forEach((cookie) => redirect.cookies.set(cookie));
+    redirect.headers.set("Cache-Control", "private, no-store");
+    return redirect;
+  }
+
   return response;
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)"],
+  // These public assets and client-rendered account pages do not read server-side sessions.
+  matcher: ["/((?!_next/static|_next/image|(?:dashboard|settings|settle)/?$|(?:favicon\\.ico|manifest\\.webmanifest|offline\\.html|sw\\.js)$|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)"],
 };

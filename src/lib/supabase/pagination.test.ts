@@ -32,6 +32,28 @@ describe("Supabase pagination", () => {
     expect(rows).toEqual(source);
   });
 
+  it("uses the exact count to stop after a full final page", async () => {
+    const source = Array.from({ length: 1_000 }, (_, id) => id);
+    const requested: number[] = [];
+    const rows = await readAllPages(async (from, to) => {
+      requested.push(from);
+      return { data: source.slice(from, to + 1), error: null, count: source.length };
+    });
+    expect(rows).toEqual(source);
+    expect(requested).toEqual([0, 500]);
+  });
+
+  it("uses the returned row count as the next offset even with exact counts", async () => {
+    const source = Array.from({ length: 235 }, (_, id) => id);
+    const requested: number[] = [];
+    const rows = await readAllPages(async (from) => {
+      requested.push(from);
+      return { data: source.slice(from, from + 100), error: null, count: source.length };
+    });
+    expect(rows).toEqual(source);
+    expect(requested).toEqual([0, 100, 200]);
+  });
+
   it("fails instead of accepting an errored or missing page", async () => {
     const failure = new Error("query failed");
     await expect(readAllPages(async () => ({ data: null, error: failure }))).rejects.toBe(failure);

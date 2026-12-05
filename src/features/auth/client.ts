@@ -1,5 +1,5 @@
 import { createClient } from "@/lib/supabase/client";
-import { isAuthSessionMissingError } from "@supabase/supabase-js";
+import { isAuthSessionMissingError, type User } from "@supabase/supabase-js";
 
 export type AccountSnapshot = {
   isAnonymous: boolean;
@@ -15,17 +15,19 @@ export async function getAccountSnapshot(): Promise<AccountSnapshot | null> {
     if (isAuthSessionMissingError(error)) return null;
     throw error;
   }
-  if (!data.user) return null;
+  return data.user ? toAccountSnapshot(data.user) : null;
+}
 
-  const metadata = data.user.user_metadata;
+export function toAccountSnapshot(user: User): AccountSnapshot {
+  const metadata = user.user_metadata;
   const displayName = [metadata.full_name, metadata.name, metadata.preferred_username]
     .find((value): value is string => typeof value === "string" && value.trim().length > 0)?.trim() ?? "";
-  const providers = data.user.app_metadata.providers;
+  const providers = user.app_metadata.providers;
 
   return {
-    isAnonymous: data.user.is_anonymous === true,
+    isAnonymous: user.is_anonymous === true,
     hasGoogleIdentity: Array.isArray(providers) && providers.includes("google"),
-    email: data.user.email ?? null,
+    email: user.email ?? null,
     displayName,
   };
 }

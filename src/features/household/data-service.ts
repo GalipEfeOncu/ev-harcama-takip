@@ -39,7 +39,20 @@ type RemoteExpense = {
   updated_at: string;
 };
 
-type RemoteParticipant = { expense_id: string; member_id: string; share_cents: number | string };
+type RemoteParticipant = { member_id: string; share_cents: number | string };
+type RemoteExpenseParticipant = RemoteParticipant & { expense_id: string };
+
+type RemoteExpenseWithParticipants = RemoteExpense & {
+  expense_participants: RemoteParticipant[];
+  last_participant: Pick<RemoteParticipant, "member_id">[];
+};
+
+export class HouseholdMembershipNotFoundError extends Error {
+  constructor() {
+    super("Bu hesapla açılmış bir ev üyeliği bulunamadı.");
+    this.name = "HouseholdMembershipNotFoundError";
+  }
+}
 
 export type HouseholdAuditAction = "insert" | "update" | "delete";
 
@@ -90,8 +103,7 @@ function toMember(member: RemoteMember): Member {
   };
 }
 
-function toExpense(expense: RemoteExpense, participants: RemoteParticipant[]): Expense {
-  const expenseParticipants = participants.filter((participant) => participant.expense_id === expense.id);
+function toExpense(expense: RemoteExpense, expenseParticipants: RemoteParticipant[]): Expense {
   const shares = requireCompleteExpenseShares(expense.id, expense.amount_cents, expenseParticipants.map((participant) => participant.share_cents));
   return {
     id: expense.id,
@@ -149,29 +161,30 @@ export function sessionFromRpc(result: HouseholdRpcResult, memberName: string): 
   };
 }
 
-async function getAuthenticatedClient(requireGoogleAccount = false) {
+async function getGoogleClient() {
   const supabase = createClient();
   const { data: { user }, error } = await supabase.auth.getUser();
   if (error) throw error;
   if (!user) throw new Error("Ev hesabına erişmek için Google ile giriş yapmalısın.");
   const providers = user.app_metadata.providers;
   const hasGoogleIdentity = Array.isArray(providers) && providers.includes("google");
-  if (requireGoogleAccount && !hasGoogleIdentity) {
+  if (!hasGoogleIdentity) {
     throw new Error("Bu işlem için Google hesabıyla giriş yapmalısın.");
   }
-  return { supabase, user };
+  return supabase;
 }
 
 export async function loadRemoteHouseholdSession(
-  preferredHouseholdId?: string | null,
-  existingSession?: LocalSession | null,
-) {
-  const { supabase, user } = await getAuthenticatedClient();
-
+  userId: string,
+  preferredHouseholdId: string | null,
+  existingSession: LocalSession | null,
+): Promise<LocalSession> {
+  // The browser's user ID selects the membership; PostgREST authorizes it with the session and RLS.
+  const supabase = createClient();
   let query = supabase
     .from("members")
     .select("id, household_id, user_id, name, role, active, joined_at, household:households(name)")
-    .eq("user_id", user.id)
+    .eq("user_id", userId)
     .eq("active", true);
   if (preferredHouseholdId) query = query.eq("household_id", preferredHouseholdId);
 
@@ -180,11 +193,11 @@ export async function loadRemoteHouseholdSession(
     .limit(1)
     .maybeSingle();
   if (error) throw error;
-  if (!data) throw new Error("Bu hesapla açılmış bir ev üyeliği bulunamadı.");
+  if (!data) throw new HouseholdMembershipNotFoundError();
 
   const membership = data as unknown as RemoteMembership;
   const household = Array.isArray(membership.household) ? membership.household[0] : membership.household;
-  const session: LocalSession = {
+  return {
     householdId: membership.household_id,
     householdName: household?.name ?? "Ev hesabı",
     memberId: membership.id,
@@ -194,20 +207,11 @@ export async function loadRemoteHouseholdSession(
       : "",
     role: membership.role,
   };
-
-  return {
-    session,
-    account: {
-      isAnonymous: user.is_anonymous === true,
-      hasGoogleIdentity: Array.isArray(user.app_metadata.providers) && user.app_metadata.providers.includes("google"),
-      email: user.email ?? null,
-    },
-  };
 }
 
 export async function createRemoteHousehold(householdName: string, memberName: string) {
   if (!isSupabaseConfigured()) throw new Error("Supabase is not configured.");
-  const { supabase } = await getAuthenticatedClient(true);
+  const supabase = await getGoogleClient();
   const { data, error } = await supabase.rpc("create_household", {
     household_name: householdName,
     member_name: memberName,
@@ -218,7 +222,7 @@ export async function createRemoteHousehold(householdName: string, memberName: s
 
 export async function joinRemoteHousehold(joinCode: string, memberName: string) {
   if (!isSupabaseConfigured()) throw new Error("Supabase is not configured.");
-  const { supabase } = await getAuthenticatedClient(true);
+  const supabase = await getGoogleClient();
   const { data, error } = await supabase.rpc("join_household", {
     join_code: joinCode,
     member_name: memberName,
@@ -229,7 +233,7 @@ export async function joinRemoteHousehold(joinCode: string, memberName: string) 
 
 export async function loadRemoteMembers(session: LocalSession, supabase = createClient()) {
   const rows = await readAllPages<RemoteMember>((from, to) => supabase.from("members")
-    .select("id, household_id, user_id, name, role, active, joined_at").eq("household_id", session.householdId)
+    .select("id, household_id, user_id, name, role, active, joined_at", { count: "exact" }).eq("household_id", session.householdId)
     .order("joined_at").order("id").range(from, to));
   return rows.map(toMember);
 }
@@ -255,29 +259,42 @@ export async function loadHouseholdAuditPage(
 }
 
 async function loadRemoteExpenses(session: LocalSession, settled: boolean, supabase: ReturnType<typeof createClient>) {
-  const expenses = await readAllPages<RemoteExpense>((from, to) => {
+  const expenses = await readAllPages<RemoteExpenseWithParticipants>((from, to) => {
     const query = supabase.from("expenses")
-      .select("id, household_id, payer_member_id, amount_cents, description, category, expense_date, settlement_run_id, created_at, updated_at")
+      .select(
+        `id, household_id, payer_member_id, amount_cents, description, category, expense_date,
+        settlement_run_id, created_at, updated_at, expense_participants(member_id, share_cents),
+        last_participant:expense_participants(member_id)`,
+        { count: "exact" },
+      )
       .eq("household_id", session.householdId)
+      .order("member_id", { referencedTable: "expense_participants" })
+      .order("member_id", { referencedTable: "last_participant", ascending: false })
+      .limit(1, { referencedTable: "last_participant" })
       .order("expense_date", { ascending: false }).order("id").range(from, to);
     return settled ? query.not("settlement_run_id", "is", null) : query.is("settlement_run_id", null);
   });
-  const participants = await readAllByIds<RemoteParticipant>(expenses.map((expense) => expense.id), (ids, from, to) =>
-    supabase.from("expense_participants").select("expense_id, member_id, share_cents").in("expense_id", ids).order("expense_id").order("member_id").range(from, to));
-  const participantsByExpense = new Map<string, RemoteParticipant[]>();
+  // The amount check alone cannot detect a missing zero-cent share at the embedded row limit.
+  const truncatedExpenseIds = expenses
+    .filter((expense) => expense.expense_participants.at(-1)?.member_id !== expense.last_participant[0]?.member_id)
+    .map((expense) => expense.id);
+  const participants = await readAllByIds<RemoteExpenseParticipant>(truncatedExpenseIds, (ids, from, to) =>
+    supabase.from("expense_participants").select("expense_id, member_id, share_cents", { count: "exact" })
+      .in("expense_id", ids).order("expense_id").order("member_id").range(from, to));
+  const participantsByExpense = new Map<string, RemoteParticipant[]>(truncatedExpenseIds.map((id) => [id, []]));
   for (const participant of participants) {
     const shares = participantsByExpense.get(participant.expense_id) ?? [];
     shares.push(participant);
     participantsByExpense.set(participant.expense_id, shares);
   }
 
-  return expenses.map((expense) => toExpense(expense, participantsByExpense.get(expense.id) ?? []));
+  return expenses.map((expense) => toExpense(expense, participantsByExpense.get(expense.id) ?? expense.expense_participants));
 }
 
 async function loadRemoteDebtPayments(session: LocalSession, settled: boolean, supabase: ReturnType<typeof createClient>) {
   const payments = await readAllPages<RemoteDebtPayment>((from, to) => {
     const query = supabase.from("debt_payments")
-      .select("id, household_id, from_member_id, to_member_id, amount_cents, paid_at, description, settlement_run_id, created_at")
+      .select("id, household_id, from_member_id, to_member_id, amount_cents, paid_at, description, settlement_run_id, created_at", { count: "exact" })
       .eq("household_id", session.householdId)
       .order("paid_at", { ascending: false }).order("id").range(from, to);
     return settled ? query.not("settlement_run_id", "is", null) : query.is("settlement_run_id", null);
@@ -285,21 +302,23 @@ async function loadRemoteDebtPayments(session: LocalSession, settled: boolean, s
   return payments.map(toDebtPayment);
 }
 
-export async function loadRemoteOpenHousehold(session: LocalSession, supabase = createClient()) {
-  const [members, expenses, debtPayments] = await Promise.all([
-    loadRemoteMembers(session, supabase),
+export async function loadRemoteOpenLedger(session: LocalSession, supabase = createClient()) {
+  const [expenses, debtPayments] = await Promise.all([
     loadRemoteExpenses(session, false, supabase),
     loadRemoteDebtPayments(session, false, supabase),
   ]);
-  return { members, expenses, debtPayments };
+  return { expenses, debtPayments };
 }
 
 export async function loadRemoteActivityHistory(session: LocalSession) {
   const supabase = createClient();
-  const [expenses, payments, runs] = await Promise.all([
+  const activity = Promise.all([
     loadRemoteExpenses(session, true, supabase),
     loadRemoteDebtPayments(session, true, supabase),
-    loadRemoteSettlementRuns(session, supabase),
+  ]);
+  const [[expenses, payments], runs] = await Promise.all([
+    activity,
+    loadSettlementRuns(session, supabase, activity),
   ]);
   return { expenses, payments, runs };
 }
@@ -308,7 +327,7 @@ export async function createRemoteDebtPayment(
   session: LocalSession,
   input: { fromMemberId: string; toMemberId: string; amountCents: number; paidAt: string; note: string },
 ) {
-  const { supabase } = await getAuthenticatedClient(true);
+  const supabase = await getGoogleClient();
   const { error } = await supabase.rpc("record_debt_payment_atomic", {
     p_household_id: session.householdId,
     p_from_member_id: input.fromMemberId,
@@ -318,11 +337,10 @@ export async function createRemoteDebtPayment(
     p_description: input.note,
   });
   if (error) throw error;
-  return loadRemoteOpenHousehold(session, supabase);
 }
 
 export async function createRemoteExpense(session: LocalSession, input: ExpenseInput) {
-  const { supabase } = await getAuthenticatedClient(true);
+  const supabase = await getGoogleClient();
   const { error } = await supabase.rpc("create_expense_with_shares_atomic", {
     p_household_id: session.householdId,
     p_payer_member_id: input.payerId,
@@ -333,11 +351,10 @@ export async function createRemoteExpense(session: LocalSession, input: ExpenseI
     p_participant_shares: input.participantShares.map((share) => ({ member_id: share.memberId, share_cents: share.amountCents })),
   });
   if (error) throw error;
-  return loadRemoteOpenHousehold(session, supabase);
 }
 
 export async function updateRemoteExpense(session: LocalSession, expenseId: string, input: ExpenseInput) {
-  const { supabase } = await getAuthenticatedClient(true);
+  const supabase = await getGoogleClient();
   const { error } = await supabase.rpc("update_expense_with_shares_atomic", {
     p_household_id: session.householdId,
     p_expense_id: expenseId,
@@ -349,50 +366,75 @@ export async function updateRemoteExpense(session: LocalSession, expenseId: stri
     p_participant_shares: input.participantShares.map((share) => ({ member_id: share.memberId, share_cents: share.amountCents })),
   });
   if (error) throw error;
-  return loadRemoteOpenHousehold(session, supabase);
 }
 
 export async function deleteRemoteExpense(session: LocalSession, expenseId: string) {
-  const { supabase } = await getAuthenticatedClient(true);
+  const supabase = await getGoogleClient();
   const { data, error } = await supabase.from("expenses").delete().eq("id", expenseId).eq("household_id", session.householdId).is("settlement_run_id", null).select("id");
   if (error) throw error;
   if (!data?.length) throw new Error("Harcama bulunamadı veya dönem kapatıldığı için silinemez.");
-  return loadRemoteOpenHousehold(session, supabase);
 }
 
-export async function loadRemoteSettlementRuns(session: LocalSession, supabase = createClient()) {
+type SettledActivityRef = { id: string; settlementRunId?: string };
+
+async function loadSettledActivityRefs(
+  table: "expenses" | "debt_payments",
+  runIds: string[],
+  supabase: ReturnType<typeof createClient>,
+): Promise<SettledActivityRef[]> {
+  const rows = await readAllByIds<{ id: string; settlement_run_id: string }>(runIds, (ids, from, to) =>
+    supabase.from(table).select("id, settlement_run_id", { count: "exact" })
+      .in("settlement_run_id", ids).order("settlement_run_id").order("id").range(from, to));
+  return rows.map((row) => ({ id: row.id, settlementRunId: row.settlement_run_id }));
+}
+
+async function loadSettlementRuns(
+  session: LocalSession,
+  supabase: ReturnType<typeof createClient>,
+  activity?: Promise<[Expense[], DebtPayment[]]>,
+) {
   const runRows = await readAllPages<{ id: string; household_id: string; created_at: string }>((from, to) =>
-    supabase.from("settlement_runs").select("id, household_id, created_at").eq("household_id", session.householdId).order("created_at", { ascending: false }).order("id").range(from, to));
+    supabase.from("settlement_runs").select("id, household_id, created_at", { count: "exact" })
+      .eq("household_id", session.householdId).order("created_at", { ascending: false }).order("id").range(from, to));
   if (runRows.length === 0) return [];
 
   const runIds = runRows.map((run) => run.id);
-  const [settlementRows, settledExpenseRows, settledPaymentRows] = await Promise.all([
-    readAllByIds<{ settlement_run_id: string; from_member_id: string; to_member_id: string; amount_cents: number }>(runIds, (ids, from, to) => supabase.from("settlements").select("settlement_run_id, from_member_id, to_member_id, amount_cents").in("settlement_run_id", ids).order("settlement_run_id").order("id").range(from, to)),
-    readAllByIds<{ id: string; settlement_run_id: string }>(runIds, (ids, from, to) => supabase.from("expenses").select("id, settlement_run_id").in("settlement_run_id", ids).order("settlement_run_id").order("id").range(from, to)),
-    readAllByIds<{ id: string; settlement_run_id: string }>(runIds, (ids, from, to) => supabase.from("debt_payments").select("id, settlement_run_id").in("settlement_run_id", ids).order("settlement_run_id").order("id").range(from, to)),
+  const [settlementRows, [settledExpenseRows, settledPaymentRows]] = await Promise.all([
+    readAllByIds<{ settlement_run_id: string; from_member_id: string; to_member_id: string; amount_cents: number }>(runIds, (ids, from, to) =>
+      supabase.from("settlements").select("settlement_run_id, from_member_id, to_member_id, amount_cents", { count: "exact" })
+        .in("settlement_run_id", ids).order("settlement_run_id").order("id").range(from, to)),
+    activity ?? Promise.all([
+      loadSettledActivityRefs("expenses", runIds, supabase),
+      loadSettledActivityRefs("debt_payments", runIds, supabase),
+    ]),
   ]);
   return runRows.map((run) => ({
     id: run.id,
     householdId: run.household_id,
     createdAt: run.created_at,
-    expenseIds: settledExpenseRows.filter((expense) => expense.settlement_run_id === run.id).map((expense) => expense.id),
-    paymentIds: settledPaymentRows.filter((payment) => payment.settlement_run_id === run.id).map((payment) => payment.id),
+    expenseIds: settledExpenseRows.filter((expense) => expense.settlementRunId === run.id).map((expense) => expense.id).sort(),
+    paymentIds: settledPaymentRows.filter((payment) => payment.settlementRunId === run.id).map((payment) => payment.id).sort(),
     transfers: settlementRows.filter((settlement) => settlement.settlement_run_id === run.id).map((settlement): Transfer => ({ fromMemberId: settlement.from_member_id, toMemberId: settlement.to_member_id, amountCents: settlement.amount_cents })),
   } satisfies SettlementRun));
 }
 
+export async function loadRemoteSettlementRuns(session: LocalSession, supabase = createClient()) {
+  return loadSettlementRuns(session, supabase);
+}
+
 export async function closeRemoteSettlement(session: LocalSession, expenseIds: string[]) {
-  const { supabase } = await getAuthenticatedClient(true);
-  const { error } = await supabase.rpc("close_settlement_atomic", {
+  const supabase = await getGoogleClient();
+  const { data: runId, error } = await supabase.rpc("close_settlement_atomic", {
     p_household_id: session.householdId,
     p_expense_ids: expenseIds,
   });
   if (error) throw error;
-  return loadRemoteOpenHousehold(session, supabase);
+  if (typeof runId !== "string") throw new Error("Kapatılan dönem numarası alınamadı.");
+  return runId;
 }
 
 export async function rotateRemoteHouseholdJoinCode(session: LocalSession) {
-  const { supabase } = await getAuthenticatedClient(true);
+  const supabase = await getGoogleClient();
   const { data, error } = await supabase.rpc("rotate_household_join_code", {
     p_household_id: session.householdId,
   });

@@ -17,11 +17,9 @@ function keyFor(householdId: string, resource: string) {
 
 export function readLocalSession() {
   if (typeof window === "undefined") return null;
-  const raw = window.localStorage.getItem(SESSION_KEY);
-  if (!raw) return null;
-
   try {
-    return JSON.parse(raw) as LocalSession;
+    const raw = window.localStorage.getItem(SESSION_KEY);
+    return raw ? JSON.parse(raw) as LocalSession : null;
   } catch {
     return null;
   }

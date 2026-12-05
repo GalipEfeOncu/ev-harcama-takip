@@ -1,8 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { isAuthSessionMissingError } from "@supabase/supabase-js";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -12,7 +11,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import GoogleMark from "@/features/auth/google-mark";
 import ActivityFeed from "./activity-feed";
 import MemberBalances from "./member-balances";
@@ -20,30 +19,11 @@ import { beginGoogleSignIn } from "@/features/auth/client";
 import { calculateBalances, formatCurrency, parseAmountToCents, splitAmount } from "@/features/household/calculations";
 import { allocateExpenseShares } from "@/features/household/expense-shares";
 import { localDateInputValue } from "@/features/household/local-date";
-import { createRemoteDebtPayment, createRemoteExpense, deleteRemoteExpense, loadRemoteActivityHistory, loadRemoteHouseholdSession, loadRemoteOpenHousehold, updateRemoteExpense } from "@/features/household/data-service";
-import {
-  readLocalExpenses,
-  readLocalDebtPayments,
-  readLocalMembers,
-  readLocalSettlementRuns,
-  readLocalSession,
-  saveLocalSession,
-  saveLocalExpenses,
-  saveLocalDebtPayments,
-  type LocalSession,
-} from "@/features/household/local-store";
-import { isSupabaseConfigured } from "@/lib/supabase/client";
-import type { DebtPayment, Expense, ExpenseShare, Member, SettlementRun } from "@/features/household/types";
+import { createRemoteDebtPayment, createRemoteExpense, deleteRemoteExpense, updateRemoteExpense } from "@/features/household/data-service";
+import { saveLocalExpenses, saveLocalDebtPayments } from "@/features/household/local-store";
+import { useHouseholdData } from "@/features/household/use-household-data";
+import type { DebtPayment, Expense, ExpenseShare } from "@/features/household/types";
 import "./dashboard.css";
-
-type DashboardData = {
-  session: LocalSession;
-  account: { isAnonymous: boolean; hasGoogleIdentity: boolean; email: string | null };
-  members: Member[];
-  expenses: Expense[];
-  debtPayments: DebtPayment[];
-  runs: SettlementRun[];
-};
 
 const shareErrors = {
   "invalid-share": "Geçerli bir kişi payı gir. Payı olmayan kişiye 0 yazabilirsin.",
@@ -66,9 +46,40 @@ function signedCurrency(amountCents: number) {
 }
 
 export default function DashboardPage() {
+  return <Suspense fallback={<DashboardLoading />}><DashboardRoute /></Suspense>;
+}
+
+function DashboardLoading() {
+  return <main className="dashboard-shell"><div className="dashboard-loading" role="status">Ev hesabı hazırlanıyor…</div></main>;
+}
+
+function DashboardRoute() {
   const router = useRouter();
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const searchParams = useSearchParams();
+  const enteredFromHome = searchParams.get("entry") === "home";
+  const household = useHouseholdData(searchParams.get("household"), {
+    latest: true,
+    members: true,
+    ledger: true,
+    runs: "local",
+  });
+  const needsSetup = enteredFromHome && household.remote && Boolean(household.account)
+    && !household.membershipLoading && !household.membershipError && !household.session;
+
+  useEffect(() => {
+    if (household.signedOut) window.location.replace("/");
+    else if (needsSetup) router.replace("/start");
+  }, [household.signedOut, needsSetup, router]);
+
+  if (needsSetup || household.signedOut) return <DashboardLoading />;
+  return <Dashboard key={JSON.stringify([household.scope, household.session?.householdId])} household={household} />;
+}
+
+function Dashboard({ household }: { household: ReturnType<typeof useHouseholdData> }) {
+  const { account, ledger, members, remote, runs, session } = household;
+  const data = account && session && members && ledger ? { account, session, members, ...ledger, runs } : null;
+  const loading = household.membershipLoading || household.membersLoading || household.ledgerLoading;
+  const dataError = household.membershipError ?? household.membersError ?? household.ledgerError;
   const [loadError, setLoadError] = useState("");
   const [isExpenseFormOpen, setExpenseFormOpen] = useState(false);
   const [isPaymentFormOpen, setPaymentFormOpen] = useState(false);
@@ -109,43 +120,6 @@ export default function DashboardPage() {
       body.style.overflow = previousOverflow;
     };
   }, [isBlockingDialogOpen]);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        try {
-          const storedSession = readLocalSession();
-          if (isSupabaseConfigured()) {
-            const requestedHousehold = new URLSearchParams(window.location.search).get("household");
-            const resolved = await loadRemoteHouseholdSession(requestedHousehold, storedSession);
-            saveLocalSession(resolved.session);
-            const remoteData = await loadRemoteOpenHousehold(resolved.session);
-            setPayerId(resolved.session.memberId);
-            setParticipantIds(remoteData.members.filter((member) => member.active).map((member) => member.id));
-            setPaymentFromId(resolved.session.memberId);
-            setData({ session: resolved.session, account: resolved.account, ...remoteData, runs: [] });
-          } else if (storedSession) {
-            const localData = { members: readLocalMembers(storedSession), expenses: readLocalExpenses(storedSession), debtPayments: readLocalDebtPayments(storedSession), runs: readLocalSettlementRuns(storedSession) };
-            setPayerId(storedSession.memberId);
-            setParticipantIds(localData.members.filter((member) => member.active).map((member) => member.id));
-            setPaymentFromId(storedSession.memberId);
-            setData({ session: storedSession, account: { isAnonymous: false, hasGoogleIdentity: false, email: null }, ...localData });
-          }
-        } catch (loadFailure) {
-          if (isAuthSessionMissingError(loadFailure)) {
-            window.localStorage.removeItem("ev-hesap-session");
-            router.replace("/");
-            return;
-          }
-          setLoadError(loadFailure instanceof Error ? loadFailure.message : "Ev verileri yüklenemedi.");
-        } finally {
-          setLoading(false);
-        }
-      })();
-    }, 0);
-
-    return () => window.clearTimeout(timer);
-  }, [router]);
 
   useEffect(() => {
     if (!isExpenseFormOpen) return;
@@ -255,7 +229,7 @@ export default function DashboardPage() {
     if (pendingDeleteExpense) cancelDeleteButtonRef.current?.focus();
   }, [pendingDeleteExpense]);
 
-  const activeMembers = data?.members.filter((member) => member.active) ?? [];
+  const activeMembers = useMemo(() => members?.filter((member) => member.active) ?? [], [members]);
   const amountCents = parseAmountToCents(amount);
   const editingExpense = data?.expenses.find((expense) => expense.id === editingExpenseId);
   const savedShares = splitMode === "custom"
@@ -270,12 +244,12 @@ export default function DashboardPage() {
     : null;
   const customShares = savedShares ?? (shareAllocation?.status === "ready" ? shareAllocation.shares : null);
   const shareError = shareAllocation && shareAllocation.status !== "ready" ? shareErrors[shareAllocation.status] : "";
-  const openExpenses = (data?.expenses.filter((expense) => !expense.settlementRunId) ?? [])
-    .sort((a, b) => b.expenseDate.localeCompare(a.expenseDate));
-  const openPayments = (data?.debtPayments.filter((payment) => !payment.settlementRunId) ?? [])
-    .sort((a, b) => b.paidAt.localeCompare(a.paidAt) || b.createdAt.localeCompare(a.createdAt));
-  const openTotal = openExpenses.reduce((sum, expense) => sum + expense.amountCents, 0);
-  const balances = data ? calculateBalances(activeMembers, openExpenses, openPayments) : [];
+  const openExpenses = useMemo(() => (ledger?.expenses.filter((expense) => !expense.settlementRunId) ?? [])
+    .sort((a, b) => b.expenseDate.localeCompare(a.expenseDate)), [ledger]);
+  const openPayments = useMemo(() => (ledger?.debtPayments.filter((payment) => !payment.settlementRunId) ?? [])
+    .sort((a, b) => b.paidAt.localeCompare(a.paidAt) || b.createdAt.localeCompare(a.createdAt)), [ledger]);
+  const openTotal = useMemo(() => openExpenses.reduce((sum, expense) => sum + expense.amountCents, 0), [openExpenses]);
+  const balances = useMemo(() => calculateBalances(activeMembers, openExpenses, openPayments), [activeMembers, openExpenses, openPayments]);
   const debtors = balances.filter((balance) => balance.amountCents < 0);
   const creditors = balances.filter((balance) => balance.amountCents > 0);
   const selectedPaymentFromId = debtors.some((balance) => balance.memberId === paymentFromId)
@@ -289,7 +263,7 @@ export default function DashboardPage() {
     Math.abs(balances.find((balance) => balance.memberId === selectedPaymentFromId)?.amountCents ?? 0),
     balances.find((balance) => balance.memberId === selectedPaymentToId)?.amountCents ?? 0,
   );
-  const canWrite = Boolean(data && (!isSupabaseConfigured() || data.account.hasGoogleIdentity));
+  const canWrite = Boolean(data && (!remote || data.account.hasGoogleIdentity));
   const memberById = new Map((data?.members ?? []).map((member) => [member.id, member]));
   const currentBalance = balances.find((balance) => balance.memberId === data?.session.memberId)?.amountCents ?? 0;
   const memberNames = Object.fromEntries((data?.members ?? []).map((member) => [member.id, member.name]));
@@ -405,19 +379,18 @@ export default function DashboardPage() {
     setSavingExpense(true);
     try {
       const input = { payerId, amountCents, description: description.trim(), category, expenseDate, participantIds, participantShares };
-      const nextData = isSupabaseConfigured()
-        ? editingExpenseId
-          ? await updateRemoteExpense(data.session, editingExpenseId, input)
-          : await createRemoteExpense(data.session, input)
-        : (() => {
-            const now = new Date().toISOString();
-            const expenses = editingExpenseId
-              ? data.expenses.map((expense) => expense.id === editingExpenseId ? { ...expense, ...input, updatedAt: now } : expense)
-              : [{ id: createId("expense"), householdId: data.session.householdId, ...input, createdAt: now, updatedAt: now }, ...data.expenses];
-            saveLocalExpenses(data.session, expenses);
-            return { members: data.members, expenses, debtPayments: data.debtPayments };
-          })();
-      setData({ ...data, ...nextData });
+      if (remote) {
+        if (editingExpenseId) await updateRemoteExpense(data.session, editingExpenseId, input);
+        else await createRemoteExpense(data.session, input);
+        household.refreshAfterWrite();
+      } else {
+        const now = new Date().toISOString();
+        const expenses = editingExpenseId
+          ? data.expenses.map((expense) => expense.id === editingExpenseId ? { ...expense, ...input, updatedAt: now } : expense)
+          : [{ id: createId("expense"), householdId: data.session.householdId, ...input, createdAt: now, updatedAt: now }, ...data.expenses];
+        saveLocalExpenses(data.session, expenses);
+        household.updateOpen({ members: data.members, expenses, debtPayments: data.debtPayments });
+      }
       setActionStatus(editingExpenseId ? "Harcama güncellendi." : "Harcama eklendi.");
       setAmount("");
       setManualShareAmounts({});
@@ -472,14 +445,14 @@ export default function DashboardPage() {
     setDeletingExpense(true);
     setDeleteError("");
     try {
-      const nextData = isSupabaseConfigured()
-        ? await deleteRemoteExpense(data.session, pendingDeleteExpense.id)
-        : (() => {
-            const expenses = data.expenses.filter((item) => item.id !== pendingDeleteExpense.id);
-            saveLocalExpenses(data.session, expenses);
-            return { members: data.members, expenses, debtPayments: data.debtPayments };
-          })();
-      setData({ ...data, ...nextData });
+      if (remote) {
+        await deleteRemoteExpense(data.session, pendingDeleteExpense.id);
+        household.refreshAfterWrite();
+      } else {
+        const expenses = data.expenses.filter((item) => item.id !== pendingDeleteExpense.id);
+        saveLocalExpenses(data.session, expenses);
+        household.updateOpen({ members: data.members, expenses, debtPayments: data.debtPayments });
+      }
       setPendingDeleteExpense(null);
       setActionStatus("Harcama silindi.");
       window.requestAnimationFrame(() => document.getElementById("activity-title")?.focus());
@@ -517,20 +490,20 @@ export default function DashboardPage() {
         paidAt: paymentDate,
         note: paymentNote.trim(),
       };
-      const nextData = isSupabaseConfigured()
-        ? await createRemoteDebtPayment(data.session, input)
-        : (() => {
-            const payment: DebtPayment = {
-              id: createId("payment"),
-              householdId: data.session.householdId,
-              ...input,
-              createdAt: new Date().toISOString(),
-            };
-            const debtPayments = [payment, ...data.debtPayments];
-            saveLocalDebtPayments(data.session, debtPayments);
-            return { members: data.members, expenses: data.expenses, debtPayments };
-          })();
-      setData({ ...data, ...nextData });
+      if (remote) {
+        await createRemoteDebtPayment(data.session, input);
+        household.refreshAfterWrite();
+      } else {
+        const payment: DebtPayment = {
+          id: createId("payment"),
+          householdId: data.session.householdId,
+          ...input,
+          createdAt: new Date().toISOString(),
+        };
+        const debtPayments = [payment, ...data.debtPayments];
+        saveLocalDebtPayments(data.session, debtPayments);
+        household.updateOpen({ members: data.members, expenses: data.expenses, debtPayments });
+      }
       setActionStatus("Yapılan ödeme kaydedildi.");
       setPaymentAmount("");
       setPaymentNote("");
@@ -542,16 +515,13 @@ export default function DashboardPage() {
     }
   }
 
-  if (loading) {
-    return <main className="dashboard-shell"><div className="dashboard-loading" role="status">Ev hesabı hazırlanıyor…</div></main>;
-  }
+  if (!data && loading) return <DashboardLoading />;
 
   if (!data) {
-    if (loadError) {
-      const message = loadError === "Auth session missing!"
-        ? "Bu cihazda açık bir oturum bulunamadı. Google hesabınla giriş yapıp üyesi olduğun eve dönebilirsin."
-        : loadError;
-      return <main className="dashboard-shell"><div className="empty-dashboard"><span className="empty-dashboard-icon"><Home size={25} /></span><h1>Ev hesabı açılamadı.</h1><p>{message}</p><p className="recovery-hint">Bağlantını kontrol edip yeniden deneyebilirsin.</p><Link className="primary-action" href="/start">Google ile devam et</Link><button className="secondary-action" onClick={() => window.location.reload()} type="button">Tekrar dene</button></div></main>;
+    if (dataError) {
+      const message = dataError instanceof Error ? dataError.message : typeof dataError === "object" && "message" in dataError
+        ? String(dataError.message) : "Ev verileri yüklenemedi.";
+      return <main className="dashboard-shell"><div className="empty-dashboard"><span className="empty-dashboard-icon"><Home size={25} /></span><h1>Ev hesabı açılamadı.</h1><p>{message}</p><p className="recovery-hint">Bağlantını kontrol edip yeniden deneyebilirsin.</p><Link className="primary-action" href="/start">Google ile devam et</Link><button className="secondary-action" onClick={household.retry} type="button">Tekrar dene</button></div></main>;
     }
     return (
       <main className="dashboard-shell">
@@ -570,7 +540,7 @@ export default function DashboardPage() {
       <a className="skip-link" href="#main-content">İçeriğe geç</a>
       <p className="visually-hidden" role="status" aria-live="polite" aria-atomic="true">{actionStatus}</p>
       <header className="account-header">
-        <Link className="dashboard-wordmark" href="/" aria-label="Ev Hesap ana sayfa">Ev Hesap</Link>
+        <Link className="dashboard-wordmark" href="/" prefetch={false} aria-label="Ev Hesap ana sayfa">Ev Hesap</Link>
         <div className="account-household">
           <span className="account-household__name" title={data.session.householdName}>{data.session.householdName}</span>
           <span className="account-member-count">{activeMembers.length} kişi</span>
@@ -580,7 +550,7 @@ export default function DashboardPage() {
         </div>
       </header>
 
-      {isSupabaseConfigured() && !data.account.hasGoogleIdentity && (
+      {remote && !data.account.hasGoogleIdentity && (
         <aside className="account-upgrade" aria-label="Google hesabını bağla">
           <p>{data.account.isAnonymous ? "Bu ev anonim oturumda açık." : "Bu hesap Google kimliğine bağlı değil."} Kayıtları ve üyeliği korumak için Google hesabını bağla.</p>
           <button className="secondary-action google-action" disabled={linkingGoogle} onClick={() => void linkGoogleAccount()} type="button">
@@ -590,6 +560,7 @@ export default function DashboardPage() {
       )}
 
       {loadError && <p className="inline-error" role="alert">{loadError}</p>}
+      {dataError != null && <p className="inline-error" role="alert">Ev verileri güncellenemedi. <button type="button" className="secondary-action" onClick={household.retry}>Tekrar dene</button></p>}
 
       <section className="dashboard-main">
         <aside className="dashboard-sidebar">
@@ -607,7 +578,7 @@ export default function DashboardPage() {
               <span>Senin net bakiyen · {balanceState(currentBalance)}</span>
               <strong className={currentBalance > 0 ? "balance-positive" : currentBalance < 0 ? "balance-negative" : "balance-even"}>{signedCurrency(currentBalance)}</strong>
             </div>
-            <Link className="secondary-action account-settlement-action" href="/settle">
+            <Link className="secondary-action account-settlement-action" href={`/settle?household=${encodeURIComponent(data.session.householdId)}`}>
               <span>Kim kime ödeyecek?</span><ArrowRight aria-hidden="true" size={17} />
             </Link>
           </section>
@@ -631,7 +602,7 @@ export default function DashboardPage() {
           key={data.session.householdId}
           canEdit={canWrite}
           expenses={data.expenses}
-          loadHistory={isSupabaseConfigured() ? () => loadRemoteActivityHistory(data.session) : undefined}
+          loadHistory={remote ? household.loadHistory : undefined}
           memberNames={memberNames}
           onDeleteExpense={requestDeleteExpense}
           onEditExpense={openEditExpense}
@@ -644,7 +615,7 @@ export default function DashboardPage() {
 
       <div className="mobile-actionbar" aria-label="Ana işlemler">
         {canWrite ? <button className="primary-action" onClick={openExpenseForm} type="button"><Plus aria-hidden="true" size={18} /> Harcama ekle</button> : <Link className="primary-action" href="/start?mode=create">Google hesabını bağla</Link>}
-        {canWrite ? <button className="secondary-action" onClick={openPaymentForm} type="button"><ArrowUpRight aria-hidden="true" size={17} /> Ödeme kaydet</button> : <Link className="secondary-action" href="/settle">Ödeme listesine bak</Link>}
+        {canWrite ? <button className="secondary-action" onClick={openPaymentForm} type="button"><ArrowUpRight aria-hidden="true" size={17} /> Ödeme kaydet</button> : <Link className="secondary-action" href={`/settle?household=${encodeURIComponent(data.session.householdId)}`}>Ödeme listesine bak</Link>}
       </div>
 
       {pendingDeleteExpense && (

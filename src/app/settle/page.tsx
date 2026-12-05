@@ -1,39 +1,36 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, CheckCircle2, Home, LockKeyhole, Settings } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { calculateBalances, formatCurrency, simplifyDebts } from "@/features/household/calculations";
-import { closeRemoteSettlement, loadRemoteHouseholdSession, loadRemoteOpenHousehold, loadRemoteSettlementRuns } from "@/features/household/data-service";
-import {
-  readLocalExpenses,
-  readLocalDebtPayments,
-  readLocalMembers,
-  readLocalSettlementRuns,
-  readLocalSession,
-  saveLocalSession,
-  saveLocalExpenses,
-  saveLocalDebtPayments,
-  saveLocalSettlementRuns,
-  type LocalSession,
-} from "@/features/household/local-store";
-import { isSupabaseConfigured } from "@/lib/supabase/client";
-import type { DebtPayment, Expense, Member, SettlementRun } from "@/features/household/types";
+import { closeRemoteSettlement } from "@/features/household/data-service";
+import { saveLocalExpenses, saveLocalDebtPayments, saveLocalSettlementRuns } from "@/features/household/local-store";
+import { useHouseholdData } from "@/features/household/use-household-data";
+import type { SettlementRun } from "@/features/household/types";
 import "./settle.css";
 
-type SettlementData = {
-  session: LocalSession;
-  account: { isAnonymous: boolean; hasGoogleIdentity: boolean; email: string | null };
-  members: Member[];
-  expenses: Expense[];
-  debtPayments: DebtPayment[];
-  runs: SettlementRun[];
-};
-
 export default function SettlePage() {
-  const [data, setData] = useState<SettlementData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [closed, setClosed] = useState(false);
+  return <Suspense fallback={<SettlementLoading />}><SettlementRoute /></Suspense>;
+}
+
+function SettlementLoading() {
+  return <main className="dashboard-shell"><div className="dashboard-loading" role="status">Ev hesabı yükleniyor…</div></main>;
+}
+
+function SettlementRoute() {
+  const household = useHouseholdData(useSearchParams().get("household"), { members: true, ledger: true, runs: true });
+  return <Settlement key={JSON.stringify([household.scope, household.session?.householdId])} household={household} />;
+}
+
+function Settlement({ household }: { household: ReturnType<typeof useHouseholdData> }) {
+  const { account, ledger, members, remote, runs, session } = household;
+  const data = account && session && members && ledger ? { account, session, members, ...ledger, runs } : null;
+  const loading = household.membershipLoading || household.membersLoading || household.ledgerLoading;
+  const dataError = household.membershipError ?? household.membersError ?? household.ledgerError;
+  const [closedRunId, setClosedRunId] = useState<string | null>(null);
+  const closedRun = runs.find((run) => run.id === closedRunId);
   const [closeArmed, setCloseArmed] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [closing, setClosing] = useState(false);
@@ -47,53 +44,23 @@ export default function SettlePage() {
     wasCloseArmedRef.current = closeArmed;
   }, [closeArmed]);
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        try {
-          const storedSession = readLocalSession();
-          if (isSupabaseConfigured()) {
-            const requestedHousehold = new URLSearchParams(window.location.search).get("household");
-            const resolved = await loadRemoteHouseholdSession(requestedHousehold || storedSession?.householdId, storedSession);
-            saveLocalSession(resolved.session);
-            const [remoteData, runs] = await Promise.all([loadRemoteOpenHousehold(resolved.session), loadRemoteSettlementRuns(resolved.session)]);
-            setData({ session: resolved.session, account: resolved.account, ...remoteData, runs });
-          } else if (storedSession) {
-            setData({ session: storedSession, account: { isAnonymous: false, hasGoogleIdentity: false, email: null }, members: readLocalMembers(storedSession), expenses: readLocalExpenses(storedSession), debtPayments: readLocalDebtPayments(storedSession), runs: readLocalSettlementRuns(storedSession) });
-          }
-        } catch (loadFailure) {
-          setLoadError(loadFailure instanceof Error ? loadFailure.message : "Açık hesap yüklenemedi.");
-        } finally {
-          setLoading(false);
-        }
-      })();
-    }, 0);
-
-    return () => window.clearTimeout(timer);
-  }, []);
-
-  const openExpenses = data?.expenses.filter((expense) => !expense.settlementRunId) ?? [];
-  const openPayments = data?.debtPayments.filter((payment) => !payment.settlementRunId) ?? [];
-  const balances = useMemo(() => {
-    if (!data) return [];
-    const active = data.members.filter((member) => member.active);
-    const open = data.expenses.filter((expense) => !expense.settlementRunId);
-    const payments = data.debtPayments.filter((payment) => !payment.settlementRunId);
-    return calculateBalances(active, open, payments);
-  }, [data]);
+  const openExpenses = useMemo(() => ledger?.expenses.filter((expense) => !expense.settlementRunId) ?? [], [ledger]);
+  const openPayments = useMemo(() => ledger?.debtPayments.filter((payment) => !payment.settlementRunId) ?? [], [ledger]);
+  const balances = useMemo(() => calculateBalances(members?.filter((member) => member.active) ?? [], openExpenses, openPayments), [members, openExpenses, openPayments]);
   const transfers = useMemo(() => simplifyDebts(balances), [balances]);
   const memberById = new Map((data?.members ?? []).map((member) => [member.id, member]));
-  const canWrite = Boolean(data && (!isSupabaseConfigured() || data.account.hasGoogleIdentity));
+  const canWrite = Boolean(data && (!remote || data.account.hasGoogleIdentity));
   const hasOpenItems = openExpenses.length > 0 || openPayments.length > 0;
 
   async function closeCurrentPeriod() {
     if (!data || !canWrite || !hasOpenItems) return;
     setClosing(true);
     try {
-      if (isSupabaseConfigured()) {
-        const remoteData = await closeRemoteSettlement(data.session, openExpenses.map((expense) => expense.id));
-        const runs = await loadRemoteSettlementRuns(data.session);
-        setData({ ...data, ...remoteData, runs });
+      if (remote) {
+        const expenseIds = openExpenses.map((expense) => expense.id);
+        const runId = await closeRemoteSettlement(data.session, expenseIds);
+        household.refreshAfterWrite({ expenseIds, paymentIds: openPayments.map((payment) => payment.id) });
+        setClosedRunId(runId);
       } else {
         const run: SettlementRun = { id: `settlement-${crypto.randomUUID()}`, householdId: data.session.householdId, createdAt: new Date().toISOString(), expenseIds: openExpenses.map((expense) => expense.id), paymentIds: openPayments.map((payment) => payment.id), transfers };
         const expenses = data.expenses.map((expense) => openExpenses.some((openExpense) => openExpense.id === expense.id) ? { ...expense, settlementRunId: run.id } : expense);
@@ -102,9 +69,9 @@ export default function SettlePage() {
         saveLocalExpenses(data.session, expenses);
         saveLocalDebtPayments(data.session, debtPayments);
         saveLocalSettlementRuns(data.session, runs);
-        setData({ ...data, expenses, debtPayments, runs });
+        household.updateOpen({ members: data.members, expenses, debtPayments }, runs);
+        setClosedRunId(run.id);
       }
-      setClosed(true);
     } catch (closeFailure) {
       setLoadError(closeFailure instanceof Error ? closeFailure.message : "Hesap kapatılamadı.");
       setCloseArmed(false);
@@ -113,33 +80,34 @@ export default function SettlePage() {
     }
   }
 
-  if (loading) return <main className="dashboard-shell"><div className="dashboard-loading">Ev hesabı yükleniyor…</div></main>;
+  if (!data && loading) return <SettlementLoading />;
 
   if (!data) {
-    if (loadError) {
-      const message = loadError === "Auth session missing!"
-        ? "Bu cihazda açık bir oturum bulunamadı. Google hesabınla giriş yapıp üyesi olduğun eve dönebilirsin."
-        : loadError;
-      return <main className="dashboard-shell"><div className="empty-dashboard"><span className="empty-dashboard-icon"><Home size={25} /></span><h1>Açık hesap yüklenemedi.</h1><p>{message}</p><p className="recovery-hint">Bağlantını kontrol edip yeniden deneyebilirsin.</p><Link className="primary-action" href="/start">Google ile devam et <ArrowRight size={17} /></Link><button className="secondary-action" onClick={() => window.location.reload()} type="button">Tekrar dene</button></div></main>;
+    if (dataError) {
+      const message = dataError instanceof Error ? dataError.message : typeof dataError === "object" && "message" in dataError
+        ? String(dataError.message) : "Açık hesap yüklenemedi.";
+      return <main className="dashboard-shell"><div className="empty-dashboard"><span className="empty-dashboard-icon"><Home size={25} /></span><h1>Açık hesap yüklenemedi.</h1><p>{message}</p><p className="recovery-hint">Bağlantını kontrol edip yeniden deneyebilirsin.</p><Link className="primary-action" href="/start">Google ile devam et <ArrowRight size={17} /></Link><button className="secondary-action" onClick={household.retry} type="button">Tekrar dene</button></div></main>;
     }
     return <main className="dashboard-shell"><div className="empty-dashboard"><span className="empty-dashboard-icon"><Home size={25} /></span><h1>Önce evini aç.</h1><p>Google hesabınla giriş yapınca üyesi olduğun evin açık hesabı görünür.</p><Link className="primary-action" href="/start">Google ile devam et <ArrowRight size={17} /></Link></div></main>;
   }
 
+  const dashboardHref = `/dashboard?household=${encodeURIComponent(data.session.householdId)}`;
+
   return (
     <main className="settle-shell dashboard-shell">
       <header className="account-header">
-        <Link className="dashboard-wordmark" href="/" aria-label="Ev Hesap ana sayfa">Ev Hesap</Link>
+        <Link className="dashboard-wordmark" href="/" prefetch={false} aria-label="Ev Hesap ana sayfa">Ev Hesap</Link>
         <div className="account-household">
           <span className="account-household__name" title={data.session.householdName}>{data.session.householdName}</span>
           <span className="account-member-count">{data.members.filter((member) => member.active).length} kişi</span>
         </div>
         <div className="settle-header-tools">
           <Link className="settings-entry" href={`/settings?household=${encodeURIComponent(data.session.householdId)}`} aria-label="Ayarlar"><Settings aria-hidden="true" size={19} /><span>Ayarlar</span></Link>
-          <Link className="header-back" href="/dashboard" aria-label="Ev hesabına dön"><ArrowLeft aria-hidden="true" size={16} /> Ev hesabı</Link>
+          <Link className="header-back" href={dashboardHref} aria-label="Ev hesabına dön"><ArrowLeft aria-hidden="true" size={16} /> Ev hesabı</Link>
         </div>
       </header>
 
-      {isSupabaseConfigured() && !data.account.hasGoogleIdentity && (
+      {remote && !data.account.hasGoogleIdentity && (
         <aside className="account-upgrade">
           <p>{data.account.isAnonymous ? "Bu ev anonim oturumda açık." : "Bu hesap Google kimliğine bağlı değil."} Dönemi kapatmak için Google hesabını bağla.</p>
           <Link className="secondary-action google-action" href="/start?mode=create">Google hesabını bağla</Link>
@@ -156,14 +124,15 @@ export default function SettlePage() {
         </div>
 
         {loadError && <p className="inline-error" role="alert">{loadError}</p>}
+        {dataError != null && <p className="inline-error" role="alert">Ev verileri güncellenemedi. <button type="button" className="secondary-action" onClick={household.retry}>Tekrar dene</button></p>}
 
-        {closed ? (
+        {closedRunId ? (
           <section className="settle-success" aria-labelledby="settle-success-title" aria-live="polite">
             <span className="success-icon"><CheckCircle2 aria-hidden="true" size={25} /></span>
             <h2 id="settle-success-title">Dönem kapandı.</h2>
-            <p>{data.runs[0]?.expenseIds.length ?? 0} gider ve {data.runs[0]?.paymentIds?.length ?? 0} ödeme bu evin hesap geçmişine taşındı. Yeni giderler açık hesapta görünür.</p>
+            <p>{closedRun ? `${closedRun.expenseIds.length} gider ve ${closedRun.paymentIds?.length ?? 0} ödeme` : "Dönemin giderleri ve ödemeleri"} bu evin hesap geçmişine taşındı. Yeni giderler açık hesapta görünür.</p>
             <p className="settle-success-reassurance">Bu işlem para göndermez; yalnızca kayıtları geçmişe taşır.</p>
-            <Link className="primary-action" href="/dashboard">Ev hesabına dön <ArrowRight aria-hidden="true" size={17} /></Link>
+            <Link className="primary-action" href={dashboardHref}>Ev hesabına dön <ArrowRight aria-hidden="true" size={17} /></Link>
           </section>
         ) : (
           <>
@@ -177,7 +146,7 @@ export default function SettlePage() {
                   <CheckCircle2 aria-hidden="true" size={24} />
                   <h3>Açık hesap yok.</h3>
                   <p>Yeni bir gider veya ödeme kaydedildiğinde öneri burada görünür.</p>
-                  <Link className="text-action" href="/dashboard">Ev hesabına dön <ArrowRight aria-hidden="true" size={15} /></Link>
+                  <Link className="text-action" href={dashboardHref}>Ev hesabına dön <ArrowRight aria-hidden="true" size={15} /></Link>
                 </div>
               ) : transfers.length === 0 ? (
                 <div className="settle-empty">
@@ -219,8 +188,10 @@ export default function SettlePage() {
             </section>
 
             <section className="settlement-history" aria-labelledby="history-title">
-              <div className="history-heading"><h2 id="history-title">Hesap geçmişi</h2><span>{data.runs.length} kapanış</span></div>
-              {data.runs.length === 0 ? (
+              <div className="history-heading"><h2 id="history-title">Hesap geçmişi</h2>{!household.runsLoading && !household.runsError && <span>{data.runs.length} kapanış</span>}</div>
+              {household.runsError != null && <p className="history-empty" role="alert">Hesap geçmişi güncellenemedi. <button type="button" className="secondary-action" onClick={() => void household.refreshRuns(true)}>Tekrar dene</button></p>}
+              {household.runsLoading ? <p className="history-empty" role="status">Hesap geçmişi yükleniyor…</p> : data.runs.length === 0 ? (
+                !household.runsError &&
                 <p className="history-empty">Kapatılan dönemler burada listelenir.</p>
               ) : (
                 data.runs.map((run) => (

@@ -20,6 +20,7 @@ import GoogleMark from "@/features/auth/google-mark";
 import { createRemoteHousehold, joinRemoteHousehold } from "@/features/household/data-service";
 import { isSupabaseConfigured } from "@/lib/supabase/client";
 import { saveLocalSession, type LocalSession } from "@/features/household/local-store";
+import { invalidateLatestHousehold } from "@/features/household/use-household-data";
 
 type Mode = "create" | "join";
 type AuthState = "checking" | "unavailable" | "signed-out" | "anonymous" | "unlinked" | "account";
@@ -107,6 +108,7 @@ export default function StartPage() {
         : await joinRemoteHousehold(joinCode.trim().toUpperCase(), memberName.trim());
 
       saveLocalSession(nextSession);
+      invalidateLatestHousehold();
       if (mode === "join") {
         router.replace(`/dashboard?household=${encodeURIComponent(nextSession.householdId)}`);
         return;
@@ -240,7 +242,7 @@ export default function StartPage() {
                 </button>
               </div>
               <p className="code-caption">Bu evin açık harcamalarını ve bakiyelerini görmek için devam et.</p>
-              <Link className="primary-action form-submit" href="/dashboard">Ev hesabına dön <ArrowRight aria-hidden="true" size={17} /></Link>
+              <Link className="primary-action form-submit" href={`/dashboard?household=${encodeURIComponent(session.householdId)}`}>Ev hesabına dön <ArrowRight aria-hidden="true" size={17} /></Link>
               <button className="text-action" onClick={() => setSession(null)} type="button">Başka bir ev seç</button>
             </div>
           )}

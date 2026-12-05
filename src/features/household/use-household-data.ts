@@ -1,0 +1,309 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { isAuthApiError, isAuthSessionMissingError, type User } from "@supabase/supabase-js";
+import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
+import { toAccountSnapshot } from "@/features/auth/client";
+import {
+  HouseholdMembershipNotFoundError,
+  loadRemoteActivityHistory,
+  loadRemoteHouseholdSession,
+  loadRemoteMembers,
+  loadRemoteOpenLedger,
+  loadRemoteSettlementRuns,
+} from "./data-service";
+import {
+  readLocalDebtPayments, readLocalExpenses, readLocalMembers, readLocalSession, readLocalSettlementRuns,
+  saveLocalSession, SESSION_KEY, type LocalSession,
+} from "./local-store";
+import { RequestCache } from "./request-cache";
+import type { SettlementRun } from "./types";
+
+type Ledger = Awaited<ReturnType<typeof loadRemoteOpenLedger>>;
+type Members = Awaited<ReturnType<typeof loadRemoteMembers>>;
+type Runs = SettlementRun[];
+type History = Awaited<ReturnType<typeof loadRemoteActivityHistory>>;
+
+const FRESH_FOR = 60_000;
+const RECHECK_AFTER_HIDDEN = 60_000;
+const EMPTY_RUNS: Runs = [];
+const LOCAL_ACCOUNT = { isAnonymous: false, hasGoogleIdentity: false, email: null, displayName: "" };
+const membershipCache = new RequestCache<LocalSession | null>((error) =>
+  error instanceof HouseholdMembershipNotFoundError || isAuthSessionMissingError(error));
+const memberCache = new RequestCache<Members>();
+const ledgerCache = new RequestCache<Ledger>();
+const runCache = new RequestCache<Runs>();
+const historyCache = new RequestCache<History>();
+const remote = isSupabaseConfigured();
+
+type BrowserAuth = { user: User | null; scope: string | null; pending: boolean; error?: unknown };
+const INITIAL_AUTH: BrowserAuth = { user: null, scope: null, pending: remote };
+const authListeners = new Set<() => void>();
+let auth = INITIAL_AUTH;
+let authStarted = false;
+let authEpoch = 0;
+let hiddenSince: number | null = null;
+let resumeCheck: Promise<void> | null = null;
+
+function publishAuth(user: User | null, error?: unknown) {
+  if (!auth.pending && auth.user === user && auth.error === error) return;
+  const changed = auth.user?.id !== user?.id;
+  const scope = user ? (changed ? `${++authEpoch}:${user.id}` : auth.scope) : null;
+
+  auth = { user, scope, pending: false, error };
+  if (changed) {
+    if (scope === null || authEpoch > 1) {
+      try { window.localStorage.removeItem(SESSION_KEY); } catch { /* Browser storage can be unavailable. */ }
+    }
+    membershipCache.clear();
+    memberCache.clear();
+    ledgerCache.clear();
+    runCache.clear();
+    historyCache.clear();
+  }
+  authListeners.forEach((listener) => listener());
+}
+
+function subscribeAuth(listener: () => void) {
+  authListeners.add(listener);
+  if (remote && !authStarted) {
+    authStarted = true;
+    const supabase = createClient();
+    supabase.auth.onAuthStateChange((event, session) => {
+      if (event !== "INITIAL_SESSION" || session) publishAuth(session?.user ?? null);
+    });
+    document.addEventListener("visibilitychange", onTabVisibility);
+    onTabVisibility();
+    void refreshAuth();
+  }
+  return () => { authListeners.delete(listener); };
+}
+
+async function refreshAuth() {
+  const startedAt = auth;
+  try {
+    const { data, error } = await createClient().auth.getSession();
+    if (startedAt === auth) publishAuth(data.session?.user ?? null, error ?? undefined);
+  } catch (error) {
+    if (startedAt === auth) publishAuth(null, error);
+  }
+}
+
+function onTabVisibility() {
+  if (document.visibilityState === "hidden") {
+    hiddenSince ??= Date.now();
+  } else {
+    void verifyResumedSession();
+  }
+}
+
+function verifyResumedSession() {
+  if (!remote || document.visibilityState !== "visible") return;
+  if (resumeCheck) return resumeCheck;
+  if (hiddenSince === null) return;
+  const hiddenFor = Date.now() - hiddenSince;
+  hiddenSince = null;
+
+  const scope = auth.scope;
+  if (!scope || hiddenFor < RECHECK_AFTER_HIDDEN) return;
+  resumeCheck = verifyCurrentSession(scope).finally(() => { resumeCheck = null; });
+  return resumeCheck;
+}
+
+async function verifyCurrentSession(scope: string) {
+  const supabase = createClient();
+  try {
+    const { data: { user }, error } = await supabase.auth.getUser();
+    if (auth.scope !== scope) return;
+    if (error && !isAuthSessionMissingError(error) && !(isAuthApiError(error)
+      && (error.status === 401 || error.code === "user_not_found" || error.code === "session_expired"))) {
+      return;
+    }
+    if (user) {
+      publishAuth(user);
+      return;
+    }
+
+    // Supabase already discards a missing session. Other definitive auth failures need a local sign-out.
+    if (!isAuthSessionMissingError(error)) {
+      try { await supabase.auth.signOut({ scope: "local" }); }
+      finally { if (auth.scope === scope) publishAuth(null); }
+    } else {
+      publishAuth(null);
+    }
+  } catch {
+    // A transient failure should preserve the cached data and the current session.
+  }
+}
+
+function cacheKey(scope: string | null, householdId: string | null) {
+  return scope === null ? null : JSON.stringify([scope, householdId]);
+}
+
+export function invalidateLatestHousehold() {
+  const key = cacheKey(auth.scope, null);
+  if (key) membershipCache.invalidate(key);
+}
+
+async function readMembership(userId: string | undefined, householdId: string | null) {
+  if (!userId) return null;
+  try {
+    return await loadRemoteHouseholdSession(userId, householdId, readLocalSession());
+  } catch (error) {
+    if (!householdId && error instanceof HouseholdMembershipNotFoundError) return null;
+    throw error;
+  }
+}
+
+function useResource<T>(cache: RequestCache<T>, key: string | null, read: () => Promise<T>, enabled: boolean) {
+  const snapshot = useSyncExternalStore(cache.subscribe, () => cache.get(key), () => cache.get(null));
+  const refresh = useCallback((force = false) => {
+    if (!key || !enabled) return;
+    const load = () => cache.load(key, read, FRESH_FOR, force).then(() => undefined, () => undefined);
+    const scope = auth.scope;
+    const verification = verifyResumedSession();
+    if (!verification) return load();
+    return verification.then(() => {
+      if (auth.scope === scope) return load();
+    });
+  }, [cache, enabled, key, read]);
+
+  useEffect(() => {
+    if (!enabled || !key) return;
+    const refreshVisible = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    void refresh();
+    window.addEventListener("focus", refreshVisible);
+    window.addEventListener("online", refreshVisible);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      window.removeEventListener("focus", refreshVisible);
+      window.removeEventListener("online", refreshVisible);
+      document.removeEventListener("visibilitychange", refreshVisible);
+    };
+  }, [enabled, key, refresh]);
+
+  return { ...snapshot, refresh, loading: enabled && Boolean(key) && snapshot.value === undefined && snapshot.error === undefined };
+}
+
+type Options = { latest?: boolean; membership?: boolean; members?: boolean; ledger?: boolean; runs?: boolean | "local" };
+
+export function useHouseholdData(requestedId: string | null, {
+  latest: useLatest = false, membership = true, members = false, ledger = false, runs = false,
+}: Options = {}) {
+  const browserAuth = useSyncExternalStore(subscribeAuth, () => auth, () => INITIAL_AUTH);
+  const { user, scope } = browserAuth;
+  const stored = useMemo(() => remote && (requestedId || !scope) ? null : readLocalSession(), [requestedId, scope]);
+  const preferredId = requestedId || (!useLatest && stored?.householdId) || null;
+  const preferredKey = cacheKey(scope, preferredId);
+
+  const userId = user?.id;
+  const loadPreferred = useCallback(() => readMembership(userId, preferredId), [preferredId, userId]);
+  const preferred = useResource(membershipCache, preferredKey, loadPreferred, membership);
+
+  // A stored selection can outlive its membership. Explicit links stay pinned to their requested household.
+  const fallBack = !requestedId && Boolean(preferredId) && preferred.error instanceof HouseholdMembershipNotFoundError;
+  const defaultKey = cacheKey(scope, null);
+  const loadLatest = useCallback(() => readMembership(userId, null), [userId]);
+  const latest = useResource(membershipCache, defaultKey, loadLatest, membership && fallBack);
+  const selected = fallBack ? latest : preferred;
+  const session = remote ? selected.value ?? null : stored;
+  const sessionKey = cacheKey(remote ? scope : "local", session?.householdId ?? null);
+
+  useEffect(() => {
+    if (!remote || !session || !scope || auth.scope !== scope) return;
+    try { saveLocalSession(session); } catch { /* The in-memory cache still works. */ }
+    const explicitKey = cacheKey(scope, session.householdId)!;
+    if (explicitKey !== (fallBack ? defaultKey : preferredKey) && !membershipCache.get(explicitKey).value) {
+      membershipCache.set(explicitKey, session, FRESH_FOR);
+    }
+  }, [defaultKey, fallBack, preferredKey, scope, session]);
+
+  const readMembers = useCallback(async () =>
+    session ? remote ? loadRemoteMembers(session) : readLocalMembers(session) : [], [session]);
+  const readLedger = useCallback(async () => {
+    if (!session) return { expenses: [], debtPayments: [] };
+    return remote ? loadRemoteOpenLedger(session)
+      : { expenses: readLocalExpenses(session), debtPayments: readLocalDebtPayments(session) };
+  }, [session]);
+  const readRuns = useCallback(async () =>
+    session ? remote ? loadRemoteSettlementRuns(session) : readLocalSettlementRuns(session) : [], [session]);
+
+  const memberQuery = useResource(memberCache, sessionKey, readMembers, Boolean(session) && members);
+  const ledgerQuery = useResource(ledgerCache, sessionKey, readLedger, Boolean(session) && ledger);
+  const runQuery = useResource(runCache, sessionKey, readRuns, Boolean(session) && (runs === true || (runs === "local" && !remote)));
+  const account = useMemo(() => remote ? user && toAccountSnapshot(user) : LOCAL_ACCOUNT, [user]);
+  const authorized = () => !remote || (scope !== null && auth.scope === scope);
+
+  function updateOpen(value: Ledger & { members: Members }, localRuns?: Runs) {
+    if (!sessionKey || !authorized()) return;
+    const { members, ...ledger } = value;
+    memberCache.set(sessionKey, members, FRESH_FOR);
+    ledgerCache.set(sessionKey, ledger, FRESH_FOR);
+    if (localRuns) runCache.set(sessionKey, localRuns, FRESH_FOR);
+  }
+
+  function updateSession(next: LocalSession) {
+    if (!authorized() || !session || session.householdId !== next.householdId) return;
+    const explicitKey = cacheKey(scope, next.householdId);
+    if (explicitKey) membershipCache.set(explicitKey, next, FRESH_FOR);
+    if (defaultKey && latest.value?.householdId === next.householdId) membershipCache.set(defaultKey, next, FRESH_FOR);
+  }
+
+  function refreshAfterWrite(closed?: { expenseIds: string[]; paymentIds: string[] }) {
+    if (!sessionKey || !authorized()) return;
+    const current = ledgerCache.get(sessionKey).value;
+    if (closed && current) {
+      const expenseIds = new Set(closed.expenseIds);
+      const paymentIds = new Set(closed.paymentIds);
+      ledgerCache.set(sessionKey, {
+        expenses: current.expenses.filter((expense) => !expenseIds.has(expense.id)),
+        debtPayments: current.debtPayments.filter((payment) => !paymentIds.has(payment.id)),
+      }, 0);
+    } else {
+      ledgerCache.expire(sessionKey);
+    }
+    void ledgerQuery.refresh(true);
+    if (closed) {
+      runCache.expire(sessionKey);
+      historyCache.invalidate(sessionKey);
+      void runQuery.refresh(true);
+    }
+  }
+
+  function loadHistory() {
+    if (!session || !sessionKey || !authorized()) return Promise.reject(new Error("Ev oturumu sona erdi."));
+    return historyCache.load(sessionKey, () => loadRemoteActivityHistory(session), FRESH_FOR, historyCache.get(sessionKey).error !== undefined);
+  }
+
+  function retry() {
+    if (browserAuth.error) void refreshAuth();
+    else {
+      void selected.refresh(true);
+      void memberQuery.refresh(true);
+      void ledgerQuery.refresh(true);
+      void runQuery.refresh(true);
+    }
+  }
+
+  return {
+    remote, session, account, updateOpen, updateSession, refreshAfterWrite, retry, loadHistory,
+    scope: remote ? scope : "local",
+    signedOut: remote && !browserAuth.pending && !user && !browserAuth.error,
+    accountLoading: browserAuth.pending,
+    accountError: browserAuth.error,
+    membershipLoading: browserAuth.pending || selected.loading,
+    membershipError: browserAuth.error ?? selected.error,
+    members: memberQuery.value,
+    membersLoading: memberQuery.loading,
+    membersError: memberQuery.error,
+    ledger: ledgerQuery.value,
+    ledgerLoading: ledgerQuery.loading,
+    ledgerError: ledgerQuery.error,
+    runs: runQuery.value ?? EMPTY_RUNS,
+    runsLoading: runQuery.loading,
+    runsError: runQuery.error,
+    refreshRuns: runQuery.refresh,
+  };
+}
