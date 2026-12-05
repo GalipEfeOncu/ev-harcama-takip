@@ -22,6 +22,15 @@ describe("custom expense share allocation", () => {
     });
   });
 
+  it("allocates the remaining cents after evaluating manual share expressions", () => {
+    expect(allocateExpenseShares(10_000, participants, { a: "1/6", b: "25-25" })).toEqual({
+      status: "ready",
+      shares: new Map([["a", 17], ["b", 0], ["c", 4992], ["d", 4991]]),
+    });
+    expect(allocateExpenseShares(10_000, participants, { a: "200/0" })).toEqual({ status: "invalid-share" });
+    expect(allocateExpenseShares(10_000, participants, { a: "50*3" })).toEqual({ status: "over-total" });
+  });
+
   it("requires valid manual shares and a full allocation before saving", () => {
     expect(allocateExpenseShares(40_000, participants, { a: "70," })).toEqual({ status: "invalid-share" });
     expect(allocateExpenseShares(40_000, participants, { a: "70", b: "331" })).toEqual({ status: "over-total" });

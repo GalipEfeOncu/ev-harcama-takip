@@ -11,12 +11,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent } from "react";
 import GoogleMark from "@/features/auth/google-mark";
 import ActivityFeed from "./activity-feed";
 import MemberBalances from "./member-balances";
 import { beginGoogleSignIn } from "@/features/auth/client";
-import { calculateBalances, formatCurrency, parseAmountToCents, splitAmount } from "@/features/household/calculations";
+import { calculateBalances, formatCurrency, isAmountExpression, parseAmountToCents, splitAmount } from "@/features/household/calculations";
 import { allocateExpenseShares } from "@/features/household/expense-shares";
 import { localDateInputValue } from "@/features/household/local-date";
 import { createRemoteDebtPayment, createRemoteExpense, deleteRemoteExpense, updateRemoteExpense } from "@/features/household/data-service";
@@ -43,6 +43,38 @@ function balanceState(amountCents: number) {
 function signedCurrency(amountCents: number) {
   const sign = amountCents > 0 ? "+" : amountCents < 0 ? "−" : "";
   return `${sign}${formatCurrency(Math.abs(amountCents))}`;
+}
+
+function formatAmountInput(amountCents: number) {
+  const fraction = amountCents % 100;
+  const whole = (amountCents - fraction) / 100;
+  return `${whole.toLocaleString("tr-TR")},${String(fraction).padStart(2, "0")}`;
+}
+
+type AmountInputProps = Pick<ComponentProps<"input">, "aria-label" | "placeholder" | "required"> & {
+  allowZero?: boolean;
+  onValueChange: (value: string) => void;
+  value: string;
+};
+
+function AmountInput({ allowZero, onValueChange, value, ...props }: AmountInputProps) {
+  function showCalculatedAmount() {
+    if (!isAmountExpression(value)) return;
+    const cents = parseAmountToCents(value, allowZero);
+    if (cents !== null) onValueChange(formatAmountInput(cents));
+  }
+
+  return (
+    <input
+      {...props}
+      autoComplete="off"
+      inputMode="text"
+      onBlur={showCalculatedAmount}
+      onChange={(event) => onValueChange(event.target.value)}
+      spellCheck={false}
+      value={value}
+    />
+  );
 }
 
 export default function DashboardPage() {
@@ -338,12 +370,6 @@ function Dashboard({ household }: { household: ReturnType<typeof useHouseholdDat
       setParticipantIds((current) => [...current, memberId]);
     }
     setFormError("");
-  }
-
-  function formatAmountInput(amountCents: number) {
-    const fraction = amountCents % 100;
-    const whole = (amountCents - fraction) / 100;
-    return `${whole.toLocaleString("tr-TR")},${String(fraction).padStart(2, "0")}`;
   }
 
   function changeSplitMode(nextMode: "equal" | "custom") {
@@ -661,7 +687,15 @@ function Dashboard({ household }: { household: ReturnType<typeof useHouseholdDat
                   </div>
                   <div className="form-two-col">
                     <label className="field-label">Tutar
-                      <input inputMode="decimal" onChange={(event) => setPaymentAmount(event.target.value)} placeholder="100,00" required value={paymentAmount} />
+                      <AmountInput
+                        onValueChange={(value) => {
+                          setPaymentAmount(value);
+                          setPaymentError("");
+                        }}
+                        placeholder="50+25"
+                        required
+                        value={paymentAmount}
+                      />
                     </label>
                     <label className="field-label">Tarih
                       <input onChange={(event) => setPaymentDate(event.target.value)} required type="date" value={paymentDate} />
@@ -692,14 +726,12 @@ function Dashboard({ household }: { household: ReturnType<typeof useHouseholdDat
               <section className="expense-form-group" aria-labelledby="expense-group-title">
                 <h3 id="expense-group-title">Harcama</h3>
                 <label className="field-label">Toplam tutar
-                  <input
-                    autoComplete="off"
-                    inputMode="decimal"
-                    onChange={(event) => {
-                      setAmount(event.target.value);
+                  <AmountInput
+                    onValueChange={(value) => {
+                      setAmount(value);
                       setFormError("");
                     }}
-                    placeholder="1.000,00"
+                    placeholder="150+27+85"
                     required
                     value={amount}
                   />
@@ -751,11 +783,10 @@ function Dashboard({ household }: { household: ReturnType<typeof useHouseholdDat
                             <label className="share-amount-row" key={member.id}>
                               <span>{member.name}<small>{isManual ? "Sabit pay" : savedShares ? "Kayıtlı pay" : "Otomatik pay"}</small></span>
                               <span className="share-input-wrap">
-                                <input
+                                <AmountInput
+                                  allowZero
                                   aria-label={`${member.name} payı`}
-                                  inputMode="decimal"
-                                  onChange={(event) => {
-                                    const value = event.target.value;
+                                  onValueChange={(value) => {
                                     setManualShareAmounts((current) => ({ ...current, [member.id]: value }));
                                     setFormError("");
                                   }}

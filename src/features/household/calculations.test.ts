@@ -95,4 +95,41 @@ describe("money helpers", () => {
     expect(parseAmountToCents("not an amount")).toBeNull();
     expect(formatCurrency(125050)).toContain("1.250,50");
   });
+
+  it.each([
+    ["150+27+85", 26200],
+    ["100 - 12,50 * 2 + 30 / 3", 8500],
+    ["(100 − 12,50) × 2 ÷ 5", 3500],
+    ["1.250,50 + 1,250.50", 250100],
+    ["20/5/2", 200],
+    ["2/(1-2)+3", 100],
+    ["0,29*100", 2900],
+    ["1/3*3", 100],
+    ["3/8", 38],
+    ["1/6", 17],
+  ])("calculates %s in cents", (value, expected) => {
+    expect(parseAmountToCents(value)).toBe(expected);
+  });
+
+  it.each([
+    "20/0",
+    "20/(2-2)",
+    "9-10",
+    "1-1",
+    "150+",
+    "1++2",
+    "2(3+4)",
+    "(2+3",
+    "2+3)",
+    "2**3",
+    "1+NaN",
+    "90071992547409,91+0,01",
+  ])("rejects invalid expense amount %s", (value) => {
+    expect(parseAmountToCents(value)).toBeNull();
+  });
+
+  it("allows a zero result only for shares and rejects negative fractions of a cent", () => {
+    expect(parseAmountToCents("2-2", true)).toBe(0);
+    expect(parseAmountToCents("(1-2)/1000", true)).toBeNull();
+  });
 });

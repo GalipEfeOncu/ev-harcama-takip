@@ -128,7 +128,18 @@ export function formatCurrency(amountCents: number) {
   }).format(amountCents / 100);
 }
 
+const amountExpressionToken = /([+\-−*/×÷()])/;
+
+export function isAmountExpression(value: string) {
+  return amountExpressionToken.test(value);
+}
+
 export function parseAmountToCents(value: string, allowZero = false) {
+  const cents = isAmountExpression(value) ? evaluateAmountExpression(value) : parseAmountLiteral(value);
+  return cents !== null && Number.isSafeInteger(cents) && cents >= (allowZero ? 0 : 1) ? cents : null;
+}
+
+function parseAmountLiteral(value: string) {
   const normalized = value.trim().replace(/[₺\s]/g, "");
   if (!normalized || !/^\d+(?:[.,]\d+)*$/.test(normalized)) return null;
 
@@ -176,6 +187,74 @@ export function parseAmountToCents(value: string, allowZero = false) {
   }
 
   const cents = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
-  if (!Number.isSafeInteger(cents) || cents < (allowZero ? 0 : 1)) return null;
-  return cents;
+  return Number.isSafeInteger(cents) ? cents : null;
+}
+
+type Fraction = { numerator: bigint; denominator: bigint };
+
+function evaluateAmountExpression(value: string) {
+  // Bound the depth of nested expressions and the cost of exact arithmetic.
+  if (value.length > 256) return null;
+  const tokens = value.split(amountExpressionToken).map((token) => token.trim()).filter(Boolean);
+  const zero = BigInt(0);
+  const hundred = BigInt(100);
+  let index = 0;
+
+  function parseOperand(): Fraction | null {
+    const token = tokens[index++];
+    if (token === undefined) return null;
+    if (token === "(") {
+      const result = parseSum();
+      return tokens[index++] === ")" ? result : null;
+    }
+    const cents = parseAmountLiteral(token);
+    return cents === null ? null : { numerator: BigInt(cents), denominator: hundred };
+  }
+
+  function parseProduct(): Fraction | null {
+    let result = parseOperand();
+    while (result) {
+      const operator = tokens[index];
+      const multiply = operator === "*" || operator === "×";
+      if (!multiply && operator !== "/" && operator !== "÷") break;
+      index += 1;
+      const operand = parseOperand();
+      if (!operand || (!multiply && operand.numerator === zero)) return null;
+      result = {
+        numerator: result.numerator * (multiply ? operand.numerator : operand.denominator),
+        denominator: result.denominator * (multiply ? operand.denominator : operand.numerator),
+      };
+    }
+    return result;
+  }
+
+  function parseSum(): Fraction | null {
+    let result = parseProduct();
+    while (result) {
+      const operator = tokens[index];
+      if (operator !== "+" && operator !== "-" && operator !== "−") break;
+      index += 1;
+      const operand = parseProduct();
+      if (!operand) return null;
+      const left = result.numerator * operand.denominator;
+      const right = operand.numerator * result.denominator;
+      result = {
+        numerator: operator === "+" ? left + right : left - right,
+        denominator: result.denominator * operand.denominator,
+      };
+    }
+    return result;
+  }
+
+  const result = parseSum();
+  if (!result || index !== tokens.length) return null;
+  let { numerator, denominator } = result;
+  if (denominator < zero) {
+    numerator = -numerator;
+    denominator = -denominator;
+  }
+  if (numerator < zero) return null;
+
+  // Round once, after all operations, to the nearest cent.
+  return Number((numerator * hundred + denominator / BigInt(2)) / denominator);
 }
